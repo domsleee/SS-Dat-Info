@@ -174,8 +174,8 @@ not classify.
 | `TAS_TEST_OUTPUT` | `tas_test` | Artifact directory; default is next to `tas_test.exe`. |
 | `TAS_PICO_PORT` | `tas_test`, `tas_ui` | Pico CDC data port (default `COM7`). |
 | `TAS_PICO_SERIAL` | Pico updater and live-suite preflight | Select a physical board by USB serial. Discovery joins its disk and both CDC ports by PnP ancestry; multiple boards without a selector fail. Live preflight verifies files/ACK and forwards the discovered data port to children. |
-| `SSB_INSPECT_DATA_DIR` | `tas_ui` | Root for history, recovery, recordings, settings and the session log. Without it, settings sit next to the exe in every build, and the rest defaults to `data/` next to a deployed exe, or `~/.ssb-inspector` for a dev build. |
-| `SSB_INSPECT_E2E_RECORDING`, `SSB_INSPECT_E2E_SPLICE` | `tas_ui` | Harness-only. `cont-ui-left-spam` sets them on the UI it launches: load this recording and set From to this splice at startup. The UI refuses them without an isolated `SSB_INSPECT_DATA_DIR`. |
+| `SSB_INTERFACE_DATA_DIR` | `tas_ui` | Root for history, recovery, recordings, settings and the session log. Without it, settings sit next to the exe in every build, and the rest defaults to `data/` next to a deployed exe, or `~/.ssb-interface` for a dev build. |
+| `SSB_INTERFACE_E2E_RECORDING`, `SSB_INTERFACE_E2E_SPLICE` | `tas_ui` | Harness-only. `cont-ui-left-spam` sets them on the UI it launches: load this recording and set From to this splice at startup. The UI refuses them without an isolated `SSB_INTERFACE_DATA_DIR`. |
 
 ## Artifacts
 

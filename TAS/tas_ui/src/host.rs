@@ -17,7 +17,6 @@ pub(crate) trait Host {
     fn game_pid(&self) -> Option<u32>;
     /// The process owning the foreground window.
     fn foreground_pid(&self) -> Option<u32>;
-    fn set_dark_title_bar(&self, title: &str);
     /// The Load dialog, starting in `level_id`'s folder. None = cancelled.
     fn pick_load_path(&self, level_id: u32) -> Option<PathBuf>;
     /// The Save dialog for a take on `level`. None = cancelled.
@@ -46,9 +45,6 @@ impl Host for RealHost {
     }
     fn foreground_pid(&self) -> Option<u32> {
         crate::win32::foreground_window_pid()
-    }
-    fn set_dark_title_bar(&self, title: &str) {
-        crate::win32::set_dark_title_bar(title);
     }
     fn pick_load_path(&self, level_id: u32) -> Option<PathBuf> {
         crate::recording::pick_recording_path(level_id)

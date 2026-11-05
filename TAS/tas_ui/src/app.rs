@@ -86,7 +86,7 @@ impl TasApp {
 
         // Connect the Pico on startup. The live test owns the physical Pico
         // input, so it is left alone there.
-        if std::env::var_os("SSB_INSPECT_E2E_RECORDING").is_none() {
+        if std::env::var_os("SSB_INTERFACE_E2E_RECORDING").is_none() {
             app.pico.connect();
             let msg = match app.pico.error.as_deref() {
                 None => format!("Pico data interface connected on {}", app.pico.port_name),
@@ -129,10 +129,10 @@ impl TasApp {
         }
 
         app.adopt_buffer_identity();
-        if let Some(path) = std::env::var_os("SSB_INSPECT_E2E_RECORDING") {
-            // main() has already refused to start without SSB_INSPECT_DATA_DIR.
+        if let Some(path) = std::env::var_os("SSB_INTERFACE_E2E_RECORDING") {
+            // main() has already refused to start without SSB_INTERFACE_DATA_DIR.
             let setup = (|| -> Result<(), String> {
-                let splice = std::env::var("SSB_INSPECT_E2E_SPLICE")
+                let splice = std::env::var("SSB_INTERFACE_E2E_SPLICE")
                     .map_err(|e| e.to_string())?
                     .parse::<u32>()
                     .map_err(|e| e.to_string())?;
@@ -659,12 +659,6 @@ impl TasApp {
 
     /// Once-per-frame bookkeeping that must run before anything reads live state.
     pub(crate) fn sync_frame_state(&mut self) {
-        // Dark title bar (one-shot, first frame: the window must exist).
-        if !self.view.dark_title_bar_set {
-            self.view.dark_title_bar_set = true;
-            self.host.set_dark_title_bar("SSB Inspect");
-        }
-
         // Persist any new log lines added since last frame to the on-disk
         // session log. Done first so a panic later in the frame still
         // captures the events that led up to it. A no-op when the file could

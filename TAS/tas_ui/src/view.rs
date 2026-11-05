@@ -23,8 +23,6 @@ pub(crate) struct View {
     /// GetAsyncKeyState to detect press edges. Updated every frame regardless
     /// of focus so a focus change can't leave a key stuck "pressed".
     pub(crate) prev_global_keys: [bool; 4],
-    /// One-shot: force dark title bar on first frame.
-    pub(crate) dark_title_bar_set: bool,
 }
 
 impl Default for View {
@@ -35,7 +33,6 @@ impl Default for View {
             continue_from_text: "0".to_string(),
             drift: DriftView::default(),
             prev_global_keys: [false; 4],
-            dark_title_bar_set: false,
         }
     }
 }
@@ -246,7 +243,7 @@ impl TasApp {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(40.0);
-                    ui.heading("SSB Inspect");
+                    ui.heading("SSB Interface");
                     ui.add_space(20.0);
                     if let Some(ref err) = self.conn.connect_error {
                         ui.colored_label(egui::Color32::from_rgb(255, 100, 100), err);

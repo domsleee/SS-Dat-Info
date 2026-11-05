@@ -1,7 +1,7 @@
 # TAS development
 
 `TAS_Helper` is the injected native DLL, `tas_shared` defines its shared-memory
-protocol, `tas_ui` (SSB Inspect) is the desktop UI, and `tas_test` is the live
+protocol, `tas_ui` (SSB Interface) is the desktop UI, and `tas_test` is the live
 game harness. The hooking library shared with `Display_Config_Helper` lives in
 `third_party/safetyhook/` (safetyhook with its Zydis amalgamation).
 
@@ -126,6 +126,6 @@ backwards) in either order, and they reset the session view exactly once.
 `manifest.json` stores ordered metadata and the current entry ID, with immutable
 ID-named `.tasrec` blobs and per-entry CRC32 checksums. Metadata edits leave the
 recording blobs untouched. Its tests and the recording/UI tests cover migration,
-recovery and eviction. The store lives under `SSB_INSPECT_DATA_DIR` when that
+recovery and eviction. The store lives under `SSB_INTERFACE_DATA_DIR` when that
 is set, otherwise in `data/` next to a deployed `tas_ui.exe`, or
-`~/.ssb-inspector` for a dev build.
+`~/.ssb-interface` for a dev build.

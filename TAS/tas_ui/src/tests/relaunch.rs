@@ -11,7 +11,7 @@ use super::*;
 /// A recovery store in a fresh scratch directory holding a `ticks`-long REC
 /// checkpoint.
 fn checkpoint_store(tag: &str, ticks: u32) -> (std::path::PathBuf, recording::RecoveryStore) {
-    let root = std::env::temp_dir().join(format!("ssb_inspect_{}_{}", tag, std::process::id()));
+    let root = std::env::temp_dir().join(format!("ssb_interface_{}_{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let mut store =
         recording::RecoveryStore::new_with(root.clone(), std::time::Duration::ZERO).unwrap();

@@ -39,15 +39,24 @@ impl Default for Settings {
 }
 
 fn settings_path() -> PathBuf {
-    if let Some(root) = std::env::var_os("SSB_INSPECT_DATA_DIR") {
-        return PathBuf::from(root).join("ssb_inspect_settings.json");
+    if let Some(root) = std::env::var_os("SSB_INTERFACE_DATA_DIR") {
+        return PathBuf::from(root).join("ssb_interface_settings.json");
     }
     // Store next to the executable
-    if let Ok(exe) = std::env::current_exe() {
-        exe.with_file_name("ssb_inspect_settings.json")
-    } else {
-        PathBuf::from("ssb_inspect_settings.json")
+    let exe = std::env::current_exe().unwrap_or_default();
+    renamed(
+        exe.with_file_name("ssb_inspect_settings.json"),
+        exe.with_file_name("ssb_interface_settings.json"),
+    )
+}
+
+/// `new`, after moving `old` there if only `old` exists: the app used to be
+/// SSB Inspect, and its settings and dev data must survive the rename.
+fn renamed(old: PathBuf, new: PathBuf) -> PathBuf {
+    if !new.exists() && old.exists() {
+        let _ = std::fs::rename(&old, &new);
     }
+    new
 }
 
 impl Settings {
@@ -70,23 +79,22 @@ impl Settings {
 }
 
 /// Root directory for all per-install TAS data. Resolution order:
-///   1. `SSB_INSPECT_DATA_DIR` (tests / custom setups).
+///   1. `SSB_INTERFACE_DATA_DIR` (tests / custom setups).
 ///   2. `<game>/Display_Config_Resources/TAS/data` when tas_ui runs deployed
 ///      inside a `Display_Config_Resources/TAS` folder, so each game install
 ///      keeps its own recordings and history. A `data/` subfolder rather than a
 ///      `tas` sibling: that would collide with `TAS` on case-insensitive
 ///      Windows.
-///   3. `%USERPROFILE%\.ssb-inspector` for un-deployed dev builds.
+///   3. `%USERPROFILE%\.ssb-interface` for un-deployed dev builds.
 pub fn data_root_dir() -> PathBuf {
-    if let Some(over) = std::env::var_os("SSB_INSPECT_DATA_DIR") {
+    if let Some(over) = std::env::var_os("SSB_INTERFACE_DATA_DIR") {
         return PathBuf::from(over);
     }
     if let Some(dir) = game_data_root_from_exe() {
         return dir;
     }
-    std::env::var_os("USERPROFILE")
-        .map(|home| PathBuf::from(home).join(".ssb-inspector"))
-        .unwrap_or_else(|| PathBuf::from(".ssb-inspector"))
+    let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
+    renamed(home.join(".ssb-inspector"), home.join(".ssb-interface"))
 }
 
 /// `<exe dir>/data` when the running exe sits in a `Display_Config_Resources`

@@ -91,20 +91,16 @@ fn find_process_pid(names: &[&str]) -> Option<u32> {
     None
 }
 
-/// Dark title bar on Windows 10+ for the window with this exact title.
-pub fn set_dark_title_bar(title: &str) {
-    let title = wide(title);
+/// Dark title bar on Windows 10+, whatever the OS app theme.
+pub fn set_dark_title_bar(hwnd: HWND) {
+    let value: BOOL = 1;
     unsafe {
-        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-        if !hwnd.is_null() {
-            let value: BOOL = 1;
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &value as *const BOOL as *const c_void,
-                std::mem::size_of::<BOOL>() as DWORD,
-            );
-        }
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &value as *const BOOL as *const c_void,
+            std::mem::size_of::<BOOL>() as DWORD,
+        );
     }
 }
 

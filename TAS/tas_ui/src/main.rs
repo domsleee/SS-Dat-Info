@@ -30,17 +30,17 @@ use app::TasApp;
 
 fn main() -> eframe::Result {
     // Reject unsafe automation setup before opening any user history/settings.
-    if std::env::var_os("SSB_INSPECT_E2E_RECORDING").is_some()
-        && std::env::var_os("SSB_INSPECT_DATA_DIR").is_none()
+    if std::env::var_os("SSB_INTERFACE_E2E_RECORDING").is_some()
+        && std::env::var_os("SSB_INTERFACE_DATA_DIR").is_none()
     {
-        eprintln!("UI E2E setup requires an isolated SSB_INSPECT_DATA_DIR");
+        eprintln!("UI E2E setup requires an isolated SSB_INTERFACE_DATA_DIR");
         std::process::exit(1);
     }
     // Single-instance guard via a named Windows mutex.
-    let instance = single_instance::SingleInstance::new("SSBInspect").unwrap();
+    let instance = single_instance::SingleInstance::new("SSBInterface").unwrap();
     if !instance.is_single() {
-        eprintln!("SSB Inspect is already running.");
-        win32::focus_window_titled("SSB Inspect");
+        eprintln!("SSB Interface is already running.");
+        win32::focus_window_titled("SSB Interface");
         std::process::exit(0);
     }
 
@@ -51,11 +51,17 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "SSB Inspect",
+        "SSB Interface",
         options,
         Box::new(|cc| {
             // Force dark theme regardless of OS setting
             cc.egui_ctx.set_theme(egui::Theme::Dark);
+            // The window is still hidden here, so it never shows a light title bar.
+            if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(cc) {
+                if let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() {
+                    win32::set_dark_title_bar(h.hwnd.get() as *mut std::ffi::c_void);
+                }
+            }
 
             let mut visuals = egui::Visuals::dark();
             let dark_bg = egui::Color32::from_gray(24);

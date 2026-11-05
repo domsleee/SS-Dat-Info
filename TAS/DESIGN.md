@@ -42,7 +42,7 @@ re-simulation match the original exactly.
 ## The pieces
 
 ```
- Display_Config (launcher)        tas_ui.exe  "SSB Inspect"         tas_test.exe
+ Display_Config (launcher)        tas_ui.exe  "SSB Interface"       tas_test.exe
  "Enable TAS" checkbox            egui desktop app                  live test harness
         |                                 |                                |
         | Injector.exe                    |  shared memory                 | shared memory
@@ -50,7 +50,7 @@ re-simulation match the original exactly.
  +------------------------------------------------------------------------------+
  | Supreme.exe (32-bit, v1.035)                                                 |
  |   TAS_Helper.dll: hooks in the game loop and input pipeline,                 |
- |   level/rider/renderer detection, race timer, menu reader                   |
+ |   level/rider/renderer detection, race timer, menu reader                    |
  +------------------------------------------------------------------------------+
 ```
 
@@ -58,7 +58,7 @@ re-simulation match the original exactly.
 | --- | --- | --- |
 | `TAS_Helper/` | C++ (x86 DLL) | Injected into the game. Records and injects input, captures position, controls game speed. |
 | `tas_shared/` | Rust | The shared-memory protocol, plus logic the UI and harness must agree on: the transport state machine, gate alignment, level/rider/renderer decoding, the menu channel. |
-| `tas_ui/` | Rust (egui) | The desktop app "SSB Inspect": transport buttons, timeline editor, history, crash recovery. |
+| `tas_ui/` | Rust (egui) | The desktop app "SSB Interface": transport buttons, timeline editor, history, crash recovery. |
 | `tas_codec/` | Rust | The `.tasrec` file format, shared by UI and harness. |
 | `tas_test/` | Rust | Live test harness that drives the real game. |
 | `pico/` | CircuitPython | Firmware for a Raspberry Pi Pico acting as a USB keyboard for live tests. |
@@ -587,7 +587,7 @@ saw). A `__fastfail` bypasses every handler, and nothing here writes a dump
 file. `tas_test crash-report` sends a test-only command that faults inside
 `Kernel::Time::Current` and checks the record.
 
-## SSB Inspect (tas_ui)
+## SSB Interface (tas_ui)
 
 `app.rs` holds `TasApp`, runs one frame in a fixed order and routes events
 between units that each own their state: `game_connection.rs` (mapping,
@@ -673,9 +673,9 @@ incompatible version (wrong magic, schema, blob format or hash), the blobs are k
 worker that coalesces bursts; its `flush` reports whether the data actually
 reached disk.
 
-The data directory is `SSB_INSPECT_DATA_DIR` if set, otherwise `data/` next
+The data directory is `SSB_INTERFACE_DATA_DIR` if set, otherwise `data/` next
 to `tas_ui.exe` when it's deployed (its folder is inside
-`Display_Config_Resources`), otherwise `~/.ssb-inspector`. Settings are the
+`Display_Config_Resources`), otherwise `~/.ssb-interface`. Settings are the
 exception: without the variable they're stored next to the exe in every
 build.
 

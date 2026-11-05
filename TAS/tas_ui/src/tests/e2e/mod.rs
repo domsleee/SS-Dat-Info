@@ -70,7 +70,6 @@ impl host::Host for FakeHost {
     fn foreground_pid(&self) -> Option<u32> {
         self.0.borrow().foreground
     }
-    fn set_dark_title_bar(&self, _title: &str) {}
     fn pick_load_path(&self, _level_id: u32) -> Option<PathBuf> {
         self.0.borrow_mut().load_path.take()
     }

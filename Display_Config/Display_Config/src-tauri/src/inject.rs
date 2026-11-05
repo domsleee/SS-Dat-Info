@@ -133,7 +133,7 @@ pub async fn run_tas_inject() -> Result<String, String> {
         );
     }
 
-    // Launch tas_ui.exe (SSB Inspect) as a detached process
+    // Launch tas_ui.exe (SSB Interface) as a detached process
     launch_tas_ui(&tas_ui_path)?;
 
     Ok("TAS_Helper.dll injected".to_string())
