@@ -1,8 +1,5 @@
-//! Editing a stopped take through the timeline, then replaying it.
-
 use super::*;
 
-/// `take` with `bit` added over `ticks`.
 pub fn with_bit(take: &[u8], bit: u8, ticks: std::ops::Range<usize>) -> Vec<u8> {
     let mut edited = take.to_vec();
     for i in ticks {
@@ -11,12 +8,8 @@ pub fn with_bit(take: &[u8], bit: u8, ticks: std::ops::Range<usize>) -> Vec<u8> 
     edited
 }
 
-/// Somewhere with no widget, to take focus away by clicking.
 const NOWHERE: Pos2 = Pos2::new(400.0, 650.0);
 
-/// Typed Start and End values commit once, on Enter or on focus loss, never
-/// per keystroke: "1" and "10" on the way to 105 would each have swallowed
-/// the R block at 80-100. Undo then walks back exactly.
 #[test]
 fn typed_start_and_end_commit_once_and_undo_exactly() {
     let mut h = Harness::with_standard_take();
@@ -31,7 +24,6 @@ fn typed_start_and_end_commit_once_and_undo_exactly() {
         .map(|e| (e.bit, e.start, e.end));
     assert_eq!(selected, Some((RIGHT, 130, 170)));
 
-    // Start 130 -> 105, typed, Enter.
     h.click("timeline.start");
     h.clear_field();
     for c in ["1", "0", "5"] {
@@ -49,7 +41,6 @@ fn typed_start_and_end_commit_once_and_undo_exactly() {
         "Set R 105-170t"
     );
 
-    // End 170 -> 175, typed, committed by clicking elsewhere.
     h.click("timeline.end");
     h.clear_field();
     for c in ["1", "7", "5"] {
@@ -92,7 +83,6 @@ fn typed_start_and_end_commit_once_and_undo_exactly() {
     assert_eq!(limit, None, "the original take is whole again");
 }
 
-/// Delete L 110-120 through the editor.
 pub fn delete_the_left_block(h: &mut Harness) {
     h.click("timeline.block.L.110");
     h.click("timeline.delete");
@@ -108,9 +98,6 @@ pub fn delete_the_left_block(h: &mut Harness) {
     assert_eq!(limit, Some(110));
 }
 
-/// An edited take replays its new input, departing from the stale recorded
-/// trajectory after the edit, without a false abort; the drift banner does
-/// not call that drift either.
 #[test]
 fn an_edited_take_replays_past_its_edit() {
     let mut h = Harness::with_standard_take();
@@ -123,7 +110,6 @@ fn an_edited_take_replays_past_its_edit() {
     let live_gate = *h.game().live_gates.last().unwrap() as usize;
     let first_diff = (0..s.recorded_count as usize - rec_gate)
         .find(|&k| s.rec_coords[rec_gate + k] != s.play_coords[live_gate + k]);
-    // Positions are captured before each tick's physics.
     assert_eq!(
         first_diff,
         Some(111 - rec_gate),
@@ -131,8 +117,6 @@ fn an_edited_take_replays_past_its_edit() {
     );
 }
 
-/// A replay that differs BEFORE the edit still aborts: the edit limits the
-/// check, it does not switch it off.
 #[test]
 fn an_edited_take_still_aborts_on_a_difference_before_the_edit() {
     let mut h = Harness::with_standard_take();

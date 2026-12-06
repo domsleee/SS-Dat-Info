@@ -1,8 +1,5 @@
-//! Frame-ordering edges: things that land between, or inside, UI frames.
-
 use super::*;
 
-/// Type a new Start for the L block (110 -> 115) without committing it.
 fn type_left_start(h: &mut Harness) {
     h.click("timeline.block.L.110");
     h.click("timeline.start");
@@ -10,7 +7,6 @@ fn type_left_start(h: &mut Harness) {
     h.type_text("115");
 }
 
-/// The standard take with L 110-120 shortened to 115-120.
 fn shortened(take: &[u8]) -> Vec<u8> {
     let mut edited = take.to_vec();
     for byte in &mut edited[110..115] {
@@ -21,18 +17,12 @@ fn shortened(take: &[u8]) -> Vec<u8> {
 
 #[derive(Debug, Clone, Copy)]
 enum Press {
-    /// The PLAY button, on the frame after Enter.
     Button,
-    /// F10 in the window, on the frame after Enter.
     Key,
-    /// Enter and F10 in one frame.
     KeySameFrame,
-    /// F10 in the game, on the frame after Enter.
     GlobalKey,
 }
 
-/// Commit a typed edit with Enter and press PLAY right after it: the take
-/// must replay edited, judged only up to the edit.
 fn edit_then_play(press: Press) {
     let mut h = Harness::with_standard_take();
     let edited = shortened(&h.input());
@@ -71,8 +61,6 @@ fn edit_then_play(press: Press) {
     );
 }
 
-/// A script edit saved during a PLAY stops the run at once, while its
-/// watcher is still judging, then applies; it does not wait out the cycle.
 #[test]
 fn an_edit_during_play_stops_the_run_at_once() {
     let mut h = Harness::with_standard_take();
@@ -97,9 +85,6 @@ fn an_edit_during_play_stops_the_run_at_once() {
     );
 }
 
-/// CONT pressed while a PLAY is still being watched replaces it rather than
-/// being dropped (it is allowed during a PLAY); CONT pressed again during its
-/// own cycle is a double tap and changes nothing.
 #[test]
 fn cont_during_a_watched_play_replaces_it() {
     let mut h = Harness::with_standard_take();
@@ -128,16 +113,11 @@ fn cont_during_a_watched_play_replaces_it() {
     assert_eq!(h.state().continue_from_frame, 150);
 }
 
-/// A click is handled after the frame applied the pending edit.
 #[test]
 fn play_clicked_right_after_an_edit_replays_the_edit() {
     edit_then_play(Press::Button);
 }
 
-/// Shortcuts used to dispatch before the frame applied a pending edit, so the
-/// PLAY armed with the old edit limit and the watcher aborted the edited
-/// replay as a TAS bug; with Enter and F10 in one frame the edit even landed
-/// mid-cycle, between the restart and the arm.
 #[test]
 fn play_keyed_right_after_an_edit_replays_the_edit() {
     for press in [Press::Key, Press::KeySameFrame, Press::GlobalKey] {
@@ -145,9 +125,6 @@ fn play_keyed_right_after_an_edit_replays_the_edit() {
     }
 }
 
-/// The finish can come before the UI has seen REC at all (a CONT spliced
-/// just before the line, or a slow frame): the take still stops there and
-/// is labelled with its race time.
 #[test]
 fn a_finish_before_the_ui_sees_rec_still_stops_the_take() {
     let mut h = Harness::new();
@@ -180,8 +157,6 @@ fn a_finish_before_the_ui_sees_rec_still_stops_the_take() {
     assert!(entry.label.starts_with("Finish 0:00."), "{}", entry.label);
 }
 
-/// A whole short PLAY can run between two UI frames (a stalled UI): the
-/// cycle then judges it from what was captured, not as a refused arm.
 #[test]
 fn a_whole_play_between_two_frames_is_judged() {
     for edit in [false, true] {

@@ -1,7 +1,3 @@
-//! The product controller must serialize STOP/restart/arm against the live DLL.
-//! Single-slot overwrites are covered deterministically by transport unit tests;
-//! this test does not require an unsynchronized race to lose on a live machine.
-
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,7 +9,6 @@ const RECORDING: &str = "FE-tremendous.tasrec";
 const SPLICE_FRAME: u32 = 2200;
 const REC_WAIT_TIMEOUT_SECS: u64 = 30;
 
-/// Drive a CONT cycle past the splice so the game ends up in REC mode.
 fn drive_to_rec_mode(client: &mut TasSharedMemoryClient) -> bool {
     if !harness::restart_inprocess(client) {
         eprintln!("  drive_to_rec: restart didn't complete");
@@ -52,7 +47,6 @@ fn serialised_stop_then_restart(client: &mut TasSharedMemoryClient) -> bool {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         match controller.step(client) {
-            // Done means the DLL took the arm.
             StepOutcome::Done { .. } => return client.mode_volatile() == TasMode::Play as u32,
             StepOutcome::InProgress => thread::sleep(Duration::from_millis(5)),
             outcome => {
@@ -64,9 +58,6 @@ fn serialised_stop_then_restart(client: &mut TasSharedMemoryClient) -> bool {
     false
 }
 
-/// Exercise the real controller and injected DLL up to the first restart
-/// boundary: live input stays blocked through the CONT's internal STOP, and an
-/// ordinary STOP releases it.
 pub fn run_input_protection() -> bool {
     use tas_shared::transport::{Arm, ArmConfig, StepOutcome, TransportController};
 
@@ -85,7 +76,6 @@ pub fn run_input_protection() -> bool {
         trajectory_ticks: u32::MAX,
     };
     let mut controller = TransportController::new(config);
-    // Same setup as tas_ui's restart queue, immediately before stepping.
     client.state_mut().cont_suppress_input = 1;
     let before = unsafe { std::ptr::read_volatile(&client.state().cont_suppress_input) };
     println!("Before CONT internal STOP: cont_suppress_input={before}");
@@ -93,7 +83,6 @@ pub fn run_input_protection() -> bool {
     let mut passed = false;
     loop {
         let outcome = controller.step(&mut client);
-        // The step that sees STOP acknowledged sends the Restart.
         if controller.phase_name().starts_with("RestartWaitDone") {
             let state = client.state();
             let mode = unsafe { std::ptr::read_volatile(&state.mode) };
@@ -116,7 +105,6 @@ pub fn run_input_protection() -> bool {
             }
         }
     }
-    // Cancelling must release protection, including while already OFF.
     client.send_command(TasCommand::Stop);
     let deadline = Instant::now() + Duration::from_secs(5);
     while !client.command_idle() && Instant::now() < deadline {

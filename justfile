@@ -1,32 +1,21 @@
 set shell := ["pwsh.exe", "-NoProfile", "-c", "$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true;"]
 set unstable
 
-# The game folder comes from the SUPREME_FOLDER environment variable
-# (`just --set supreme_folder D:\Games\Supreme deploy` overrides it for one run).
-# There is no default: recipes that touch the game folder fail until it is set.
-# The live harness reads the exported SUPREME_FOLDER.
 supreme_folder := env('SUPREME_FOLDER', '')
 export SUPREME_FOLDER := supreme_folder
 dc_profile := 'release'
 
-# Full build through one graph: Display_Config's `tas_helper` already builds
-# and stages TAS (DLL + UI). Listing root `tas` here too would launch a
-# second MSBuild on the same vcxproj/outputs from a separate Just process
-# (no cross-process dedup) while Cargo serializes only itself. Standalone
-# `just tas` stays for development.
 all: display_config
 
 display_config:
     cd Display_Config && just --set dc_profile {{dc_profile}} all
 
-# Display_Config_Helper.dll and Injector.exe; deploy ships the injector.
 display_config_helper:
     cd Display_Config && just display_config_helper
 
 [parallel]
 tas: tas_dll tas_rust
 
-# Opt in for an entire final build/deploy/test workflow; ordinary release stays fast.
 final recipe="tas":
     $env:CARGO_PROFILE_RELEASE_LTO = 'fat'; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'; $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'; just --set supreme_folder '{{supreme_folder}}' --set dc_profile '{{dc_profile}}' {{recipe}}
 
@@ -37,8 +26,6 @@ tas_dll:
 tas_rust:
     cd TAS && cargo build --release
 
-# Compile and run the standalone C++ policy tests (no DLL, no game).
-# The script runs them hidden: a console window taking focus pauses the game.
 test_dll:
     & .\TAS\tools\test_dll_hidden.ps1
 
@@ -60,13 +47,11 @@ stop_game:
     }; \
     exit 0
 
-# Fails fast, before any build, when the game folder is unset or wrong.
 [private]
 require_supreme_folder:
     @if ('{{supreme_folder}}' -eq '') { Write-Error 'SUPREME_FOLDER is not set. Point it at the game folder, e.g. $env:SUPREME_FOLDER = "D:\Games\Supreme", or run just --set supreme_folder D:\Games\Supreme <recipe>.'; exit 1 }; \
     if (!(Test-Path '{{supreme_folder}}\Supreme.exe')) { Write-Error 'SUPREME_FOLDER is "{{supreme_folder}}" but it does not contain Supreme.exe.'; exit 1 }
 
-# Stops the game and every TAS process before copying.
 deploy: require_supreme_folder tas display_config_helper stop_game
     $dest = '{{supreme_folder}}\Display_Config_Resources\TAS'; \
     if (!(Test-Path $dest)) { New-Item -ItemType Directory -Path $dest | Out-Null }; \
@@ -76,7 +61,6 @@ deploy: require_supreme_folder tas display_config_helper stop_game
     Copy-Item .\Display_Config\Display_Config_Resources\Injector\Release\Injector.exe '{{supreme_folder}}\Display_Config_Resources\' -Force; \
     Write-Host "Deployed TAS and Injector.exe to $dest"
 
-# Launch the game directly, then a fresh tas_ui that connects to the new instance.
 relaunch: require_supreme_folder
     Start-Process -FilePath '{{supreme_folder}}\Supreme.exe' -WorkingDirectory '{{supreme_folder}}'; \
     Start-Sleep -Seconds 4; \
@@ -85,7 +69,6 @@ relaunch: require_supreme_folder
     Start-Process -FilePath "$dest\tas_ui.exe" -WorkingDirectory $dest; \
     Write-Host "Relaunched game with TAS_Helper + tas_ui (navigate into the race manually)"
 
-# One-shot: build, stop, deploy, relaunch — the only deploy flow to use.
 deploy_run: deploy relaunch
 
 [private]
@@ -109,7 +92,6 @@ deploy_all_fast: deploy display_config_debug (stage_display_config "debug")
 test:
     cd TAS && cargo test --release --workspace
 
-# All TAS suites that require neither a game nor Pico hardware.
 test_all: test test_tools test_dll
 
 check_all: test_all
@@ -127,18 +109,15 @@ test_acceptance: tas_rust
 test_regression: tas_rust
     cd TAS && cargo run --release --bin tas_test -- regression
 
-# Starts an isolated UI and loads the checked-in FE fixture automatically.
 test_cont_ui_left_spam splice="4500" iterations="5": tas_rust
     cd TAS && cargo run --release --bin tas_test -- cont-ui-left-spam --splice {{splice}} --iterations {{iterations}}
 
 test_replay file iterations="5":
     cd TAS && cargo run --release --bin tas_test -- replay {{file}} --iterations {{iterations}} --verbose
 
-# UI runs first: later harness stages stop the competing UI and replace the run.
 test_live splice="4500" iterations="2": tas_rust
     cd TAS && cargo run --release --bin tas_test -- live --splice {{splice}} --iterations {{iterations}}
 
-# Destructive live lane: save your recording first; see docs/tas-quality-gates.md.
 test_live_full: tas_rust
     cd TAS && cargo run --release --bin tas_test -- live-full
 

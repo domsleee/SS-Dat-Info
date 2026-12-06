@@ -1,15 +1,5 @@
-//! Tests for `crate::relaunch`: the game process dying, being killed or being
-//! replaced under a `tas_ui` that stays open, and the crash-recovery
-//! checkpoint that has to survive all three.
-//!
-//! Each name is a scenario, and the interesting ones are the orderings: the
-//! PID watcher and the memset are two halves of ONE relaunch and may arrive
-//! either way round.
-
 use super::*;
 
-/// A recovery store in a fresh scratch directory holding a `ticks`-long REC
-/// checkpoint.
 fn checkpoint_store(tag: &str, ticks: u32) -> (std::path::PathBuf, recording::RecoveryStore) {
     let root = std::env::temp_dir().join(format!("ssb_interface_{}_{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -44,19 +34,13 @@ fn finalize_with_an_empty_buffer_recovers_the_checkpoint_into_history() {
         start_tick: 0,
         max_recorded_count: 300,
     });
-    // The game died; the only buffer in sight is a fresh, zeroed mapping.
     let empty = recording::RecordingSnapshot::from_state(&state_with_recorded_count(0));
     app.finalize_recording_session(&empty, 0);
 
-    // The empty snapshot is not the take — the checkpoint is, and it lands
-    // in history right away (pinned, ⟲) instead of waiting for a restart
-    // that a later take's checkpoint could pre-empt.
     assert_eq!(app.history.list.len(), 1);
     let recovered = &app.history.list.entries()[0];
     assert_eq!((recovered.end_tick, recovered.pinned), (300, true));
     assert_eq!(recovered.custom_name.as_deref(), Some("⟲"));
-    // No history writer in the test app = nothing durable yet, so the
-    // file stays until a confirmed persist.
     assert!(
         checkpoint.exists(),
         "the checkpoint is cleared only after a durable persist"
@@ -64,8 +48,6 @@ fn finalize_with_an_empty_buffer_recovers_the_checkpoint_into_history() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// A UI reopened while the game still records the checkpoint's take leaves
-/// it to that REC's STOP: recovering it now would pin a partial duplicate.
 #[test]
 fn a_checkpoint_of_the_take_still_recording_is_not_recovered() {
     let (root, store) = checkpoint_store("still_live", 300);
@@ -90,8 +72,6 @@ fn a_checkpoint_of_the_take_still_recording_is_not_recovered() {
 
 #[test]
 fn recovery_drains_queued_checkpoint_writes_before_reading() {
-    // Checkpoint A is on disk; checkpoint B (longer) is still queued in the
-    // background writer when recovery runs.
     let (root, mut store) = checkpoint_store("recover_flush", 300);
     let app_state = state_with_recorded_count(500);
     let snapshot = recording::RecordingSnapshot::from_state(&app_state);
@@ -151,11 +131,10 @@ fn dll_reinitialisation_resets_the_session_view() {
     app.conn.game_pid_cached = Some(1234);
     app.conn.log_read_cursor = 40;
     app.session.last_mode = TasMode::Rec as u32;
-    app.check_game_health(); // seeds the baseline
-    app.check_game_health(); // unchanged counter: nothing happens
+    app.check_game_health();
+    app.check_game_health();
     assert_eq!(app.conn.game_pid_cached, Some(1234));
 
-    // A fresh DLL zeroed the section and started counting again.
     app.conn.shared.as_mut().unwrap().state_mut().frame_count = 7;
     app.check_game_health();
 
@@ -164,14 +143,11 @@ fn dll_reinitialisation_resets_the_session_view() {
     assert_eq!(app.conn.log_read_cursor, 0);
     assert_eq!(app.session.last_mode, TasMode::Off as u32);
     assert_eq!(app.conn.cycle_fc, 7);
-    // A later advance is still recognised from the new baseline.
     app.conn.shared.as_mut().unwrap().state_mut().frame_count = 8;
     app.check_game_health();
     assert_eq!(app.conn.cycle_fc, 8);
 }
 
-/// A mapping that still holds a dead DLL's take: `ticks` of REC, seeded
-/// heartbeat, the app mid-session.
 fn app_recording_in_dead_mapping(ticks: usize) -> TasApp {
     let mut app = test_app();
     let mut shared = TasSharedMemoryClient::new_test_mapping();
@@ -197,7 +173,7 @@ fn app_recording_in_dead_mapping(ticks: usize) -> TasApp {
 #[test]
 fn game_process_change_captures_the_take_still_in_the_mapping() {
     let mut app = app_recording_in_dead_mapping(450);
-    app.check_game_health(); // seed the heartbeat at 700_000
+    app.check_game_health();
     app.on_game_process_changed(11, 22);
     assert_eq!(app.history.list.len(), 1);
     assert_eq!(app.history.list.entries()[0].label, "Recorded 0:04.50");
@@ -214,9 +190,8 @@ fn game_process_change_captures_the_take_still_in_the_mapping() {
 #[test]
 fn expected_ring_restart_does_not_reset_the_session_twice() {
     let mut app = app_recording_in_dead_mapping(450);
-    app.check_game_health(); // seed the heartbeat at 700_000
+    app.check_game_health();
     app.on_game_process_changed(11, 22);
-    // The user restored a take and started work before the memset.
     app.take.identity.physics = Some("OpenGL/53-bit".into());
     app.conn.log_read_cursor = 40;
     app.on_dll_reinitialised_with(3, Some(22));
@@ -240,8 +215,6 @@ fn a_regression_from_a_different_process_is_a_new_relaunch() {
     app.check_game_health();
     app.on_game_process_changed(11, 22);
     assert_eq!(app.conn.expect_ring_restart, Some(22));
-    // A later relaunch (pid 33) whose memset arrives before its PID poll:
-    // the stale expectation for 22 must not turn it into a light reset.
     app.take.identity.physics = Some("OpenGL/53-bit".into());
     app.on_dll_reinitialised_with(0, Some(33));
     assert_eq!(app.conn.expect_ring_restart, None);
@@ -259,8 +232,6 @@ fn a_regression_from_a_different_process_is_a_new_relaunch() {
 #[test]
 fn relaunch_reset_after_the_memset_recovers_the_checkpoint_not_the_new_buffer() {
     let (root, store) = checkpoint_store("reset_after_memset", 300);
-    // The section already belongs to the new game, which has 450 ticks of
-    // someone else's take in it; our counter was 700_000.
     let mut app = app_recording_in_dead_mapping(450);
     app.check_game_health();
     app.history.recovery_store = Some(store);
@@ -283,12 +254,10 @@ fn relaunch_reset_after_the_memset_recovers_the_checkpoint_not_the_new_buffer() 
 
 #[test]
 fn menu_relaunch_rewinds_the_log_cursor_immediately() {
-    // The old game never ticked (main menu): its ring held only the DLL's
-    // start-up lines and no counter regression will ever come.
     let mut app = test_app();
     let shared = TasSharedMemoryClient::new_test_mapping();
     app.conn.shared = Some(shared);
-    app.check_game_health(); // seeds cycle_fc = 0
+    app.check_game_health();
     app.conn.log_read_cursor = 15;
     app.on_game_process_changed(11, 22);
     assert_eq!(app.conn.log_read_cursor, 0);
@@ -318,7 +287,6 @@ fn relaunch_reset_never_releases_a_foreign_interlock() {
 fn log_cursor_rewinds_when_the_ring_sequence_drops() {
     let mut app = test_app();
     let mut shared = TasSharedMemoryClient::new_test_mapping();
-    // A fresh DLL wrote 2 lines; our cursor is from the dead one.
     {
         let state = shared.state_mut();
         for (seq, text) in ["first line", "second line"].iter().enumerate() {
@@ -341,7 +309,7 @@ fn log_cursor_rewinds_when_the_ring_sequence_drops() {
 #[test]
 fn a_vanished_game_pid_captures_the_take_at_once() {
     let mut app = app_recording_in_dead_mapping(450);
-    app.check_game_health(); // seed the heartbeat
+    app.check_game_health();
     app.conn.game_pid_seen = Some(11);
     app.on_game_pid_observed(None);
     assert_eq!(
@@ -361,7 +329,6 @@ fn a_vanished_game_pid_captures_the_take_at_once() {
         Some(11),
         "a relaunch is still noticed later"
     );
-    // The disconnect that follows finds nothing left to capture.
     app.disconnect_from_dead_game();
     assert_eq!(app.history.list.len(), 1);
 }
@@ -378,14 +345,12 @@ fn a_vanished_pid_with_no_recording_does_nothing() {
 
 #[test]
 fn rejected_finalize_recovers_only_its_own_checkpoint() {
-    // An older take's checkpoint (300 ticks) whose clear was refused.
     let (root, store) = checkpoint_store("finalize_owner", 300);
     let checkpoint = root.join("recovery_checkpoint.tasrec");
     let mut app = test_app();
     app.history.recovery_store = Some(store);
     let empty = recording::RecordingSnapshot::from_state(&state_with_recorded_count(0));
 
-    // F9 then F11 before the first tick: a 0-tick session. Not its file.
     app.session.active = Some(crate::session::ActiveSession {
         kind: RecordingSessionKind::Rec,
         start_tick: 0,
@@ -402,7 +367,6 @@ fn rejected_finalize_recovers_only_its_own_checkpoint() {
         "...and stays on disk for the next launch"
     );
 
-    // A CONT session from 100: different start, not its file either.
     app.session.active = Some(crate::session::ActiveSession {
         kind: RecordingSessionKind::Continue,
         start_tick: 100,
@@ -411,7 +375,6 @@ fn rejected_finalize_recovers_only_its_own_checkpoint() {
     app.finalize_recording_session(&empty, 0);
     assert_eq!(app.history.list.len(), 0);
 
-    // The session the checkpoint came from: recovered.
     app.session.active = Some(crate::session::ActiveSession {
         kind: RecordingSessionKind::Rec,
         start_tick: 0,

@@ -1,5 +1,3 @@
-//! Test helpers shared by the recording modules' unit tests.
-
 use std::sync::atomic::{AtomicU32, Ordering};
 use tas_shared::{TasSharedState, TAS_MAX_TICKS};
 
@@ -25,7 +23,6 @@ pub(super) fn one_tick_state(mask: u8) -> Box<TasSharedState> {
     state
 }
 
-/// Helper: create state with N recorded ticks and distinct input per tick.
 pub(super) fn state_with_ticks(n: u32) -> Box<TasSharedState> {
     let mut state = tas_shared::zeroed_boxed();
     state.recorded_count = n;

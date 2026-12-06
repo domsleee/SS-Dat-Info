@@ -1,6 +1,3 @@
-//! Physically pause a clean, product-aligned replay and require zero drift
-//! across its complete gate-relative trajectory, including the resumed tail.
-
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -86,8 +83,6 @@ pub fn run() -> bool {
     println!(
         "Pause hold: position {pos_at_pause}->{pos_after_pause}, cycles {fc_at_pause}->{fc_after_pause}, valid={paused}"
     );
-    // Resume even if the prefix verdict failed, so diagnostics do not leave
-    // the game parked in its pause menu.
     if !harness::send_escape() {
         return false;
     }

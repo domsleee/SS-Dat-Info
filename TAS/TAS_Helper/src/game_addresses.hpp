@@ -2,17 +2,8 @@
 #include "stdafx.h"
 #include "log.hpp"
 
-// Game module bases and resolved addresses. Every offset is a fixed RVA of the
-// stock v1.035 images, pinned by the checks in Resolve.
-
-// Housemarque Kernel::Time: 64-bit timestamp ({lo, hi}; QPC-derived uptime units).
-// Key events are stamped at message-pump dispatch: Win32_Driver::Translate
-// → keyDown/keyUp (+3940/+3980) → BB3B10(keyIndex, pressed, Time.lo, Time.hi).
-// The observer drops events stamped before the current race context.
 struct KernelTime { uint32_t lo; uint32_t hi; };
 
-// ?Current@Time@Kernel@Housemarque@@SI?AV123@XZ: static __fastcall, returns
-// the Time through a hidden return slot in ecx.
 using KernelTimeCurrentFn = KernelTime*(__fastcall*)(KernelTime* out, void* edx_unused);
 
 struct GameAddresses {
@@ -66,16 +57,12 @@ struct GameAddresses {
         return false;
     }
 
-    // Patterns must not contain absolute-address immediates: Supreme_Game,
-    // HMG_Cetsup_Win32 and SR_UIT are always relocated. Use ValidateCodeAbs for those.
     template <size_t N>
     static bool ValidateCode(const char* label, const std::uint8_t* address,
                              const std::uint8_t (&expected)[N]) {
         return ValidateCodeBytes(label, address, expected, N);
     }
 
-    // Compare live code whose imm32 at `AbsOffset` is a relocated absolute
-    // address: it is rewritten to `moduleBase + absRva` before comparing.
     template <size_t AbsOffset, size_t N>
     static bool ValidateCodeAbs(const char* label, const std::uint8_t* address,
                                 const std::uint8_t (&expected)[N],
@@ -88,10 +75,6 @@ struct GameAddresses {
         return ValidateCodeBytes(label, address, rebased, N);
     }
 
-    // Like ValidateCode, but also accepts a JMP (E9) into Display_Config_Helper.dll:
-    // a helper build with the F5 debounce (branch render-distance-600) is
-    // injected first and inline-hooks the two HMG key handlers, and SafetyHook
-    // chains onto that hook. A jump anywhere else is an unknown hook: refuse it.
     template <size_t N>
     static bool ValidateCodeOrHooked(const char* label, const std::uint8_t* address,
                                      const std::uint8_t (&expected)[N]) {
@@ -118,95 +101,62 @@ struct GameAddresses {
         return false;
     }
 
-    HMODULE exe = nullptr;   // Supreme.exe
-    HMODULE sg = nullptr;    // Supreme_Game.dll
-    HMODULE hmg = nullptr;   // HMG_Cetsup_Win32.dll
-    HMODULE kernel = nullptr; // HMG_Kernel.dll
+    HMODULE exe = nullptr;
+    HMODULE sg = nullptr;
+    HMODULE hmg = nullptr;
+    HMODULE kernel = nullptr;
 
-    // Stamps injected BB3B10 events like a real keypress. Required.
     KernelTimeCurrentFn time_current = nullptr;
 
-    std::uint8_t* tick_cave_site = nullptr;     // exe+0x25C81: after ftol+mov esi,eax (tick override)
-    std::uint8_t* f5_accept_site = nullptr; // exe+0x25C3F: F5 down and accepted, restart call next
-    std::uint8_t* launch_site = nullptr;    // exe+0x25BD7: race loop entered the level, game mode set
-    std::uint8_t* pump_site = nullptr;      // exe+0x55920: the game's message pump (runs in every state)
+    std::uint8_t* tick_cave_site = nullptr;
+    std::uint8_t* f5_accept_site = nullptr;
+    std::uint8_t* launch_site = nullptr;
+    std::uint8_t* pump_site = nullptr;
 
-    std::uint8_t* cycle_cave_site = nullptr;     // SG+0x13FE40: Supreme::Cycle
-    std::uint8_t* replay_capture_site = nullptr; // SG+0x9E8F0: replay object capture
-    std::uint8_t* f5_done_site = nullptr;   // SG+0x14199F: Set_Game_Mode's mode init returned
-    std::uint8_t* stop_site = nullptr;      // SG+0x1408F0: Supreme::Stop (the race is being left)
-    std::uint8_t* player_base = nullptr;    // SG+0x1D5450: root pointer
-    // Live Player vtable the replay-capture hook identifies the human with;
-    // 0 until Resolve validated the constructor site.
+    std::uint8_t* cycle_cave_site = nullptr;
+    std::uint8_t* replay_capture_site = nullptr;
+    std::uint8_t* f5_done_site = nullptr;
+    std::uint8_t* stop_site = nullptr;
+    std::uint8_t* player_base = nullptr;
     std::uint32_t player_vtable = 0;
-    // SG+0x1D3304: pointer to the current level's resource path. Reliable for
-    // area, not difficulty: Village Hard reads ".../Tracks/easy/...".
     std::uint8_t* level_path_ptr = nullptr;
 
-    std::uint8_t* key_down_site = nullptr;    // HMG+0x3940: key handler (down)
-    std::uint8_t* key_up_site = nullptr;      // HMG+0x3980: key handler (up)
-    std::uint8_t* bb3b10 = nullptr;         // HMG+0x3B10: BB3B10 observer
-    // EXE+0x10950: TC_Kbd_Impl's queue listener (vtable 0x46D918 slot +4),
-    // one of BB3B10's listeners; appends {key, pressed, stamp} to the queue.
+    std::uint8_t* key_down_site = nullptr;
+    std::uint8_t* key_up_site = nullptr;
+    std::uint8_t* bb3b10 = nullptr;
     std::uint8_t* key_queue_site = nullptr;
 
-    // Game key codes: both the DI-buffer index and BB3B10's keyIndex.
     static constexpr uint32_t KEY_UP     = 0x38;
     static constexpr uint32_t KEY_DOWN   = 0x39;
     static constexpr uint32_t KEY_LEFT   = 0x3A;
     static constexpr uint32_t KEY_RIGHT  = 0x3B;
-    static constexpr uint32_t KEY_JUMP   = 0x27;  // CTRL (what either Ctrl key sends)
-    static constexpr uint32_t KEY_JUMP2  = 0x28;  // LCTRL (only if VK_LCONTROL is posted)
-    static constexpr uint32_t KEY_SHIFT  = 0x24;  // SHIFT (what either Shift key sends)
-    static constexpr uint32_t KEY_SHIFT2 = 0x25;  // LSHIFT (only if VK_LSHIFT is posted)
-    static constexpr uint32_t KEY_F5     = 0x58;  // restart race
-    // The pause menu hears ESC through the BB3B10 broadcast, so the REC-mode
-    // observer block must exempt it.
+    static constexpr uint32_t KEY_JUMP   = 0x27;
+    static constexpr uint32_t KEY_JUMP2  = 0x28;
+    static constexpr uint32_t KEY_SHIFT  = 0x24;
+    static constexpr uint32_t KEY_SHIFT2 = 0x25;
+    static constexpr uint32_t KEY_F5     = 0x58;
     static constexpr uint32_t KEY_ESC    = 0x48;
 
-    // root = [SG+1D5450], kbobj = [root+530], buffer = [kbobj+30]
     static constexpr uint32_t ROOT_PTR_OFFSET = 0x1D5450;
     static constexpr uint32_t LEVEL_PATH_PTR_OFFSET = 0x1D3304;
     static constexpr uint32_t KEYBOARD_OBJ_OFFSET = 0x530;
     static constexpr uint32_t DI_BUFFER_PTR_OFFSET = 0x30;
-    // kbobj is a 0x38-byte Win32_Keyboard. The 256-byte buffer at +0x30 is the
-    // only key state the DLL writes; Win32_Keyboard::State reads it.
 
     static constexpr uint32_t REPLAY_PLAYER_OFFSET = 0x84;
-    // The human rider is a plain `Player`; ghosts are `Ghost_Player`, others
-    // `AI_Player` / `Net_Player`. A Player links back to its recorder at +0x14C
-    // (see replay_identity.hpp). Resolve validates the Player vtable RVA against
-    // the constructor's `mov [this], offset vtable`.
-    // Loadout object [player+0x20] (no RTTI) holds MSVC6 std::strings
-    // ({allocator, ptr, size, capacity}, 16 bytes): character folder at +0x10
-    // ("vincent"), character config path at +0x30, board config path at +0x60
-    // (no effect on physics). Player_Config [player+0x48] has the display name
-    // at +0x48 ("Vincent").
     static constexpr uint32_t PLAYER_LOADOUT_OFFSET = 0x20;
     static constexpr uint32_t PLAYER_CONFIG_OFFSET = 0x48;
     static constexpr uint32_t LOADOUT_FOLDER_STRING = 0x10;
     static constexpr uint32_t PLAYER_CONFIG_NAME_STRING = 0x48;
-    // Stance, area and difficulty come from the setup object (setup_object.hpp).
-    static constexpr uint32_t PLAYER_VTABLE_RVA = 0x169E10;        // .?AVPlayer@Supreme_Snowboarding@Housemarque@@
-    // Countdown object: float t at +0, 0 at the rider's reset, +0.01 per
-    // Player::Cycle (SG+0xA50D0); released once t > player_start_time.
+    static constexpr uint32_t PLAYER_VTABLE_RVA = 0x169E10;
     static constexpr uint32_t PLAYER_COUNTDOWN_OFFSET = 0x154;
     static constexpr uint32_t PLAYER_RACE_TIMER_OFFSET = 0xB8;
-    // Keyboard observer (TC_Kbd_Impl, vtable 0x46D8E8) held-key array:
-    // [[[[EXE+0x889C4]+0x14]+0x1AC]+0x38].
     static constexpr uint32_t APP_STATE_PTR_RVA = 0x889C4;
     static constexpr uint32_t APP_GAME_OFFSET = 0x14;
     static constexpr uint32_t GAME_KEYBOARD_OBSERVER_OFFSET = 0x1AC;
     static constexpr uint32_t OBSERVER_HELD_PTR_OFFSET = 0x38;
-    // Its vtable, and slot +0x24: flush every queued event into held[]
-    // (0x40FA40, no time check, no listeners).
     static constexpr uint32_t OBSERVER_VTABLE_RVA = 0x6D8E8;
     static constexpr uint32_t OBSERVER_FLUSH_RVA = 0xFA40;
     static constexpr uint32_t OBSERVER_FLUSH_SLOT = 0x24;
-    // Structure::Game [[EXE+0x889C4]+0x30] (vtable 0x46D6EC): +0x0C results
-    // timer (float s since the finish), +0x04 race state whose +0x74 byte is
-    // "finished". [[EXE+0x889C4]+0x04] = Supreme; Get_Game_Mode = 2 if
-    // +0x94 == 1, else +0x00 (1 = replay).
     static constexpr uint32_t APP_SUPREME_OFFSET = 0x04;
     static constexpr uint32_t APP_STRUCTURE_GAME_OFFSET = 0x30;
     static constexpr uint32_t STRUCTURE_GAME_VTABLE_RVA = 0x6D6EC;
@@ -219,7 +169,6 @@ struct GameAddresses {
     static constexpr uint32_t PLAYER_Y = 0xFC;
     static constexpr uint32_t PLAYER_Z = 0x100;
 
-    // BB3B10's this = kbobj + 0x18.
     static constexpr uint32_t BB3B10_THIS_OFFSET = 0x18;
 
     bool Resolve() {
@@ -232,7 +181,6 @@ struct GameAddresses {
         if (!sg) { Log("ERROR: Supreme_Game.dll not loaded"); return false; }
         if (!hmg) { Log("ERROR: HMG_Cetsup_Win32.dll not loaded"); return false; }
 
-        // Refuse any other build: the RVAs below are for v1.035 only.
         static constexpr ModuleIdentity kExeIdentity{
             "Supreme.exe v1.035", 0x381DA4A3u, 0x0008A000u
         };
@@ -278,43 +226,31 @@ struct GameAddresses {
         bb3b10 = hmgBase + 0x3B10;
         key_queue_site = exeBase + 0x10950;
 
-        // Verify every required hook site before installing any hook; this also
-        // catches a locally modified v1.035 image. Optional features validate
-        // their own sites. All bytes are the on-disk form.
-        static constexpr uint8_t kTickCave[] =                       // cmp esi,0x14; mov [esp+0x3C],esi
+        static constexpr uint8_t kTickCave[] =
             { 0x83, 0xFE, 0x14, 0x89, 0x74, 0x24, 0x3C };
-        static constexpr uint8_t kCycleCave[] =                       // push ebp; mov ebp,esp; push -1; push (SEH)
+        static constexpr uint8_t kCycleCave[] =
             { 0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68 };
-        static constexpr uint8_t kReplay[] =                      // sub esp,0x80
+        static constexpr uint8_t kReplay[] =
             { 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00 };
-        static constexpr uint8_t kKeyDown[] =                     // sub esp,8; push esi; mov esi,ecx
+        static constexpr uint8_t kKeyDown[] =
             { 0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1 };
         static constexpr uint8_t kKeyUp[] =
             { 0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1 };
-        static constexpr uint8_t kKeyQueue[] =                    // mov eax,fs:[0]; push -1
+        static constexpr uint8_t kKeyQueue[] =
             { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF };
-        static constexpr uint8_t kBb3b10[] =                      // push -1; push HMG+0x583A (relocated)
+        static constexpr uint8_t kBb3b10[] =
             { 0x6A, 0xFF, 0x68, 0x3A, 0x58, 0x00, 0x10 };
-        // Player::Player (SG+0x83DF0) at +0x5F: mov [esi+1C4],ebx;
-        // mov dword ptr [esi], offset Player vtable (relocated imm32 at +8).
         static constexpr uint8_t kPlayerCtor[] =
             { 0x89, 0x9E, 0xC4, 0x01, 0x00, 0x00, 0xC7, 0x06, 0x10, 0x9E, 0x16, 0x10 };
-        // The race loop's F5 poll: mov eax,[ecx]; mov edx,0x58 (F5);
-        // call [eax+0x14] (Win32_Keyboard::State); test al,al; je +0x29.
         static constexpr uint8_t kF5Poll[] =
             { 0x8B, 0x01, 0xBA, 0x58, 0x00, 0x00, 0x00, 0xFF, 0x50, 0x14, 0x84, 0xC0, 0x74, 0x29 };
-        // Its accepted branch: mov edx,[ebp]; mov ecx,ebp; call [edx] (restart).
         static constexpr uint8_t kF5Accept[] = { 0x8B, 0x55, 0x00, 0x8B, 0xCD, 0xFF, 0x12 };
-        // Set_Game_Mode, after the mode-init call: call SG+0x13E410; mov eax,[eax+0x17C].
         static constexpr uint8_t kF5Done[] =
             { 0xE8, 0x6C, 0xCA, 0xFF, 0xFF, 0x8B, 0x80, 0x7C, 0x01, 0x00, 0x00 };
-        // Race loop, after Set_Game_Mode: lea ecx,[esp+0xB4]; mov [esp+0x60],ebx; mov [esp+0x64],ebx.
         static constexpr uint8_t kLaunch[] =
             { 0x8D, 0x8C, 0x24, 0xB4, 0x00, 0x00, 0x00, 0x89, 0x5C, 0x24, 0x60, 0x89, 0x5C, 0x24, 0x64 };
-        // Message pump entry: sub esp,0x24; push edi; push 0 (x4).
         static constexpr uint8_t kPump[] =
             { 0x83, 0xEC, 0x24, 0x57, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00 };
-        // Supreme::Stop entry: push esi; mov esi,ecx; call rel32; call rel32; mov ecx,[eax+0x40].
         static constexpr uint8_t kStop[] =
             { 0x56, 0x8B, 0xF1, 0xE8, 0xA8, 0x6C, 0xFC, 0xFF, 0xE8, 0x13, 0xDB, 0xFF, 0xFF, 0x8B, 0x48, 0x40 };
         if (!ValidateCode("Supreme.exe+0x25C81", tick_cave_site, kTickCave) ||

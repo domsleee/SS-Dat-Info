@@ -1,12 +1,3 @@
-//! A CONT must resume recording at the resume speed from its first tick. The
-//! fast catch-up leaves the game clock behind wall time; if that backlog is
-//! not dropped at the splice, the first ticks of the new take run as a burst
-//! (up to 64 per frame) before the pace settles.
-//!
-//! For each resume speed: CONT FE-tremendous at 64x, then sample tick_count
-//! for the first 1.5 s of REC and require every 50 ms window to stay near the
-//! resume speed's native rate.
-
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,13 +12,10 @@ const RESUME_SPEEDS: [f32; 3] = [1.0, 2.0, 0.5];
 const WINDOW: Duration = Duration::from_millis(50);
 const SAMPLE_FOR: Duration = Duration::from_millis(1500);
 
-/// Ticks a 50 ms window may hold at `speed`: twice the native 5 per window
-/// (frame jitter can put two frames' ticks in one window), plus slack.
 fn window_limit(speed: f32) -> u32 {
     (10.0 * speed).ceil() as u32 + 4
 }
 
-/// Ticks per consecutive `WINDOW`, for the failure report.
 fn buckets(samples: &[(Duration, u32)]) -> Vec<u32> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -40,7 +28,6 @@ fn buckets(samples: &[(Duration, u32)]) -> Vec<u32> {
     out
 }
 
-/// The largest tick count in any `WINDOW` of `(time, tick_count)` samples.
 fn max_window(samples: &[(Duration, u32)]) -> u32 {
     let mut max = 0;
     let mut start = 0;

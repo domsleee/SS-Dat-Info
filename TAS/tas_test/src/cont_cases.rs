@@ -1,4 +1,3 @@
-//! Named real-recording cases sharing the CONT reliability runner.
 use crate::cont_reliability::{self, ContReliabilityReport};
 use crate::harness;
 
@@ -8,7 +7,7 @@ pub struct Case {
     splice: u32,
     iterations: u32,
     speeds: &'static [f32],
-    timing: Option<(u32, f64)>, // maximum overshoot; maximum best resume time (ms)
+    timing: Option<(u32, f64)>,
     signature: &'static str,
 }
 

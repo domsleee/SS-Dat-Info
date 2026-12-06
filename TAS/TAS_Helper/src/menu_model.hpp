@@ -1,7 +1,4 @@
 #pragma once
-// Menu model: pure logic shared by caves/menu_cave.hpp and
-// tests/test_menu_model.cpp. No allocation: the DLL builds the document
-// inside a hook.
 #include <cstdint>
 #include <string.h>
 
@@ -18,21 +15,19 @@ bool UnobscuredMenu(uint32_t page, uint32_t container, GetModal get_modal) {
 }
 
 struct MenuItem {
-    uint32_t comp = 0;              // the UI_Component; valid for this visit of the page only
-    char name[kNameMax] = {};       // UI_Component name (+0x10): the stable id; may be empty
-    char label[kLabelMax] = {};     // the button's text line text (what the screen shows)
+    uint32_t comp = 0;
+    char name[kNameMax] = {};
+    char label[kLabelMax] = {};
     uint8_t enabled = 0, visible = 0, focused = 0;
 };
 
 struct MenuSnapshot {
-    uint32_t selector = 0xFFFFFFFFu;  // index into items of the focused one; none = 0xFFFFFFFF
+    uint32_t selector = 0xFFFFFFFFu;
     uint32_t count = 0;
-    uint32_t container = 0;           // the items' parent UI_Container (diagnostics)
+    uint32_t container = 0;
     MenuItem items[kMaxItems];
 };
 
-// Bounded, allocation-free text writer: appends past the end are dropped and
-// flagged; Finish() NUL-terminates.
 struct TextWriter {
     char* out;
     uint32_t cap;
@@ -55,12 +50,9 @@ struct TextWriter {
         } while (v);
         while (n) Put(digits[--n]);
     }
-    // Eight uppercase hex digits.
     void PutHex(uint32_t v) {
         for (int shift = 28; shift >= 0; shift -= 4) Put("0123456789ABCDEF"[(v >> shift) & 0xF]);
     }
-    // Labels and names are printable ASCII (the reader enforces it), so only
-    // the two JSON metacharacters need escaping.
     void PutJson(const char* s) {
         Put('"');
         for (; *s; s++) {
@@ -75,9 +67,6 @@ struct TextWriter {
     }
 };
 
-// {"screen":..,"sel":N|null,"items":[{"label":..,"id":..,"en":b,"vis":b},..]}
-// Returns the length, or 0 with an empty out when there is no screen or the
-// document does not fit.
 inline uint32_t BuildDoc(const MenuSnapshot& s, const char* screen, char* out, uint32_t cap) {
     if (cap == 0) return 0;
     out[0] = 0;
@@ -111,8 +100,6 @@ inline uint32_t BuildDoc(const MenuSnapshot& s, const char* screen, char* out, u
     return w.len;
 }
 
-// Index of the item a command names, or -1. Matches the id, then the label,
-// case-insensitively; an "ID_..." target never falls back to a label.
 inline int FindTarget(const MenuSnapshot& s, const char* target) {
     if (!target || !target[0]) return -1;
     for (uint32_t i = 0; i < s.count; i++)
@@ -123,4 +110,4 @@ inline int FindTarget(const MenuSnapshot& s, const char* target) {
     return -1;
 }
 
-}  // namespace menumodel
+}

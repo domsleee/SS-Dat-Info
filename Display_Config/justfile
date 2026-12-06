@@ -25,8 +25,6 @@ display_config_helper:
     cp .\Display_Config_Resources\Display_Config_Helper\Release\Display_Config_Helper.dll ./output/Display_Config_Resources/; \
     cp .\Display_Config_Resources\Injector\Release\Injector.exe ./output/Display_Config_Resources/
 
-# Stage TAS_Helper.dll and tas_ui.exe where the launcher's "Enable TAS" injects from.
-# The root justfile owns both builds.
 tas_helper:
     just --justfile ../justfile tas; \
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; \

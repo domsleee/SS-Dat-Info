@@ -15,13 +15,6 @@
 #include "../crash_report.hpp"
 #include "tick_cave.hpp"
 
-// The cycle cave: Supreme::Cycle hook (SG+0x13FE40), the REC/PLAY engine.
-// Fires once per physics tick. The game does fld/fmul right after the hook
-// site, so the body runs inside CreateMidHook's FSAVE/FRSTOR (fpu_safe_hook.hpp).
-// REC samples the keyboard and injects it; PLAY injects the logged mask. Both
-// write the DI buffer, notify the observer (BB3B10) on transitions and capture
-// coordinates. See DESIGN.md "The hooks".
-
 inline TasSharedState* g_cycleCaveState = nullptr;
 inline GameAddresses* g_cycleCaveAddr = nullptr;
 static SafetyHookMid cycleCaveHook{};
@@ -36,33 +29,26 @@ inline void UninstallCycleCave() {
 typedef void(__thiscall* BB3B10Fn)(void* thisPtr, uint32_t keyIndex, uint32_t pressed,
                                     uint32_t unk, uint32_t arg4);
 
-// root = [SG+1D5450], kbobj = [root+0x530]. SafeRead32 of a null base plus
-// a small offset reads 0, so the chains need no null checks.
 static inline uint32_t GetKeyboardObject(GameAddresses* addr) {
     uint32_t root = SafeRead32((uint32_t)addr->player_base);
     return SafeRead32(root + GameAddresses::KEYBOARD_OBJ_OFFSET);
 }
 
-// DI buffer = [kbobj+0x30]
 static inline uint32_t GetDIBuffer(uint32_t kbobj) {
     return SafeRead32(kbobj + GameAddresses::DI_BUFFER_PTR_OFFSET);
 }
 
-// The keyboard observer's held-key array (held_keys.hpp), resolved on every
-// use: [[[[EXE+0x889C4]+0x14]+0x1AC]+0x38]. Null when unreadable.
 static uint32_t ExeBase() {
     static const uint32_t exe = (uint32_t)(uintptr_t)GetModuleHandleA(nullptr);
     return exe;
 }
 
-// The keyboard observer, TC_Kbd_Impl: [[[EXE+0x889C4]+0x14]+0x1AC].
 static uint32_t ObserverObject() {
     uint32_t p = SafeRead32(ExeBase() + GameAddresses::APP_STATE_PTR_RVA);
     p = SafeRead32(p + GameAddresses::APP_GAME_OFFSET);
     return SafeRead32(p + GameAddresses::GAME_KEYBOARD_OBSERVER_OFFSET);
 }
 
-// Runs op(held) on the held array under SEH. False when it is unreadable.
 template <typename Op>
 static bool WithHeld(Op op) {
     volatile uint8_t* held = (volatile uint8_t*)(uintptr_t)SafeRead32(
@@ -76,9 +62,6 @@ static bool WithHeld(Op op) {
     }
 }
 
-// Apply every queued key event now (the game's own flush), so none the
-// replay injected lands after the handoff to REC. False when the observer
-// is not the expected object.
 static bool FlushObserverQueue() {
     const uint32_t observer = ObserverObject();
     const uint32_t vtable = SafeRead32(observer);
@@ -97,17 +80,12 @@ static void WriteDIBufferReal(uint32_t buffer, uint8_t mask) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
-// Keys only reach the game while its window is in front; the keyboard state
-// read below is global.
 static bool GameHasFocus() {
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     return pid == GetCurrentProcessId();
 }
 
-// The physical keyboard, for bringing the game's key state up to date where
-// REC starts (arm, CONT splice). The Pico is a real USB HID device, so
-// GetAsyncKeyState sees it.
 static uint8_t SampleGAKS() {
     uint8_t mask = 0;
     if (GetAsyncKeyState(VK_LEFT) & 0x8000)    mask |= INPUT_LEFT;
@@ -123,7 +101,6 @@ static void WriteDIBuffer(uint32_t buffer, uint8_t mask) {
     if (!buffer) return;
     __try {
         auto buf = (uint8_t*)buffer;
-        // Same values +3940 writes: 0x01 pressed, 0x00 released.
         buf[GameAddresses::KEY_LEFT]   = (mask & INPUT_LEFT)  ? 0x01 : 0x00;
         buf[GameAddresses::KEY_RIGHT]  = (mask & INPUT_RIGHT) ? 0x01 : 0x00;
         buf[GameAddresses::KEY_UP]     = (mask & INPUT_UP)    ? 0x01 : 0x00;
@@ -135,45 +112,23 @@ static void WriteDIBuffer(uint32_t buffer, uint8_t mask) {
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 
-// GetTickCount() of the last Supreme::Cycle tick. When the cycle has stopped
-// (pause menu, dialogs, static menus), the input gate passes every key through
-// so the user can operate them while a TAS mode is armed.
 inline volatile uint32_t g_lastCycleMs = 0;
 
-// Last input mask PLAY injected or wrote, for transitions.
 static uint8_t g_prevMask = 0;
 
-// Every key PLAY has pressed since its arm: an injected take can still have
-// presses queued for keys its last mask no longer holds, so a release covers
-// all of these.
 static uint8_t g_ownedBits = 0;
 
-// PLAY of a held-model take writes the held array directly (g_prevMask is
-// then held there, not queued).
 static bool g_heldWritten = false;
 
-// At a CONT splice the replay's keys are still held and the player's were
-// blocked, so REC's first tick brings the held array and key buffer to the
-// physical keys.
 static bool g_recReconcile = false;
 
-// The held state a replay of an injected take produced, per recorded index,
-// for converting it at a CONT splice.
 static uint8_t g_observedHeld[TAS_MAX_TICKS];
 static uint8_t g_observedSeen[TAS_MAX_TICKS];
 static uint8_t g_convertScratch[TAS_MAX_TICKS];
 
-// The tick Supreme::Cycle is about to run: its mode and index (recorded in
-// REC, playback in PLAY; 0xFFFFFFFF otherwise). Hooks inside that tick's
-// physics (the finish line) attribute events with it, not with the mode in
-// shared memory, which a CONT splice switches before the last PLAY tick runs.
 inline volatile uint32_t g_execMode = MODE_OFF;
 inline volatile uint32_t g_execTick = 0xFFFFFFFFu;
 
-// Call BB3B10 for each changed bit, in kRealKeys order. Its 3rd and 4th
-// arguments are the {lo, hi} dwords of the 64-bit Kernel::Time stamped at
-// message-pump dispatch; the observer defers an event stamped later than the
-// time Update is given (injection_stamp.hpp).
 static void CallBB3B10OnTransitions(TasSharedState* s, GameAddresses* addr,
                                      uint32_t kbobj, uint8_t mask, uint8_t transitions) {
     if (!transitions || !kbobj) return;
@@ -181,8 +136,6 @@ static void CallBB3B10OnTransitions(TasSharedState* s, GameAddresses* addr,
     auto bb3b10 = (BB3B10Fn)(addr->bb3b10);
     void* thisPtr = (void*)(kbobj + GameAddresses::BB3B10_THIS_OFFSET);
 
-    // Stamp: the steer-impact test's override, else Kernel::Time::Current()
-    // (x87-balanced).
     KernelTime t = { 0, 0 };
     if (s->test_arg4_override) {
         t.hi = s->test_arg4_override;
@@ -205,17 +158,12 @@ static void CallBB3B10OnTransitions(TasSharedState* s, GameAddresses* addr,
     s->bb3b10_call_count++;
 }
 
-// Copies coordinates as raw integer bits.
 static void CapturePlayerCoords(TasSharedState* s, uint32_t index, bool isRec) {
-    // The caller advances the index even when nothing is written, leaving a
-    // stale coordinate that could read as movement, so flag the failure.
     if (!s->player_ptr) {
         s->capture_ok = 0;
         return;
     }
 
-    // X, Y, Z are contiguous. PublishLivePosition already wrote player_x/y/z
-    // from the same memory this tick.
     uint32_t raw[3];
     if (!SafeCopy(s->player_ptr + GameAddresses::PLAYER_X, raw, sizeof raw)) {
         s->capture_ok = 0;
@@ -225,8 +173,6 @@ static void CapturePlayerCoords(TasSharedState* s, uint32_t index, bool isRec) {
     if (index < TAS_MAX_TICKS) {
         memcpy(isRec ? s->rec_coords[index] : s->play_coords[index], raw, sizeof raw);
 
-        // Gate = first frame whose position differs from frame 0. capture_ok
-        // guarantees frame 0 belongs to this session, not the previous one.
         if (s->capture_ok && s->gate_index == 0 && index > 0) {
             const uint32_t* z = isRec ? (const uint32_t*)&s->rec_coords[0][0]
                                       : (const uint32_t*)&s->play_coords[0][0];
@@ -241,9 +187,6 @@ static void CapturePlayerCoords(TasSharedState* s, uint32_t index, bool isRec) {
     }
 }
 
-
-// Clear the raw input state and return the mask that still needs observer UP
-// notifications.
 static uint8_t ClearTasInputState(GameAddresses* addr) {
     const uint8_t held = g_prevMask | g_ownedBits;
     g_prevMask = 0;
@@ -255,15 +198,10 @@ static uint8_t ClearTasInputState(GameAddresses* addr) {
     return held;
 }
 
-// One key code released in the held array.
 static void ClearHeldCode(uint32_t code) {
     if (code < 256) WithHeld([=](volatile uint8_t* held) { held[code] = 0; });
 }
 
-// Release every key the TAS holds: zero the key buffer, apply whatever it
-// still has queued (queued key-ups behind pending presses could apply out of
-// order and leave a key down), then clear those keys in the observer. Must
-// run on every TAS -> OFF transition, or a held key keeps steering.
 static void ReleaseTasInput(TasSharedState* s, GameAddresses* addr) {
     (void)s;
     g_heldWritten = false;
@@ -273,36 +211,23 @@ static void ReleaseTasInput(TasSharedState* s, GameAddresses* addr) {
     WithHeld([=](volatile uint8_t* keys) { heldkeys::Clear(keys, held); });
 }
 
-// Drop gate alignment. The controller stages gate_align_rec right before each
-// arm; a leftover value would re-index a later replay and move its splice.
 static inline void ClearGateAlign(TasSharedState* s) {
     s->gate_align_rec = 0;
     g_predictedGate = 0;
-    s->cont_splice_approved = 0;  // no alignment, nothing to approve
+    s->cont_splice_approved = 0;
 }
 
-static volatile uint32_t g_cyclePendingLog = 0;  // 0=none, 1=REC, 2=PLAY, 3=STOP, 4=playback_done
+static volatile uint32_t g_cyclePendingLog = 0;
 static volatile uint32_t g_cycleLogParam = 0;
 
-// Set by the lifecycle hook when a race launches: refresh the rider and
-// renderer stamps over the race's first ticks. Several ticks, because
-// player_ptr is adopted after this hook and the first tick can still see the
-// previous race's player.
 inline volatile LONG g_refreshStamps = 0;
 static constexpr LONG REFRESH_STAMP_TICKS = 100;
 
-// Splice gate: 1 only between a successful CMD_ARM_CONTINUE and its splice.
-// A stray continue_from_frame can then never turn a plain replay into REC.
-// Private, not shared state, so no other process can set it.
 static volatile uint32_t g_contArmed = 0;
 
-// The complete TAS -> OFF transition. Game thread only; runs on the per-tick
-// path, so no file log.
 static void ApplyStopTransition(TasSharedState* s, bool protectRestart) {
-    // Set before publishing OFF so real keys cannot enter the restart window.
     s->cont_suppress_input = protectRestart ? 1u : 0u;
     s->mode = MODE_OFF;
-    // A controller that stops mid-restart has abandoned it: let go of F5.
     if (s->restart_state == 1) {
         f5restart::Cancel();
         s->restart_state = 0;
@@ -314,8 +239,6 @@ static void ApplyStopTransition(TasSharedState* s, bool protectRestart) {
     g_cyclePendingLog = 3;
 }
 
-// Consume a pending STOP. Resetting to IDLE publishes completion, so it comes
-// last, as a compare-exchange so a newer command is not erased.
 static bool TryProcessStopCommand(TasSharedState* s) {
     const LONG cmd = InterlockedCompareExchange((volatile LONG*)&s->command, CMD_IDLE, CMD_IDLE);
     if (cmd != CMD_STOP && cmd != CMD_STOP_FOR_RESTART) return false;
@@ -336,8 +259,6 @@ static void ArmRec(TasSharedState* s) {
     s->recorded_count = 0;
     ResetArmCounters(s);
     s->input_model = TAS_INPUT_MODEL_HELD;
-    // A fresh REC only observes: after the restart the game holds what real
-    // key events have given it since, exactly as without the TAS.
     g_recReconcile = false;
     s->segment_count = 1;
     s->segment_start_frame = 0;
@@ -358,12 +279,8 @@ static void ArmPlay(TasSharedState* s) {
     ResetArmCounters(s);
     ResetObservedHeld();
 
-    // A plain PLAY never splices.
     s->continue_from_frame = 0;
     g_contArmed = 0;
-
-    // Don't force the spawn position: rotation and terrain contact would
-    // still be the real spawn's, and the mismatch drifts.
 
     s->mode = MODE_PLAY;
     g_cyclePendingLog = 2;
@@ -375,17 +292,14 @@ static void RefuseArmContinue(TasSharedState* s, const char* reason) {
     s->continue_from_frame = 0;
     g_contArmed = 0;
     ClearGateAlign(s);
-    g_cyclePendingLog = 3;  // "stopped"
+    g_cyclePendingLog = 3;
 }
 
-// CONT: PLAY frames 0..continue_from_frame, then switch to REC.
 static void ArmContinue(TasSharedState* s) {
     if (s->continue_from_frame == 0 || s->continue_from_frame > s->recorded_count) {
         RefuseArmContinue(s, "ARM_CONTINUE: invalid splice point");
         return;
     }
-    // The prefix replay needs the boarder at rec_coords[0]'s state, which
-    // holds only right after an F5 restart.
     if (s->mode != MODE_OFF) {
         RefuseArmContinue(s,
             "ARM_CONTINUE: refused — game is REC/PLAY; CONT requires a fresh restart first");
@@ -394,28 +308,23 @@ static void ArmContinue(TasSharedState* s) {
     g_cycleLogParam = s->continue_from_frame;
     ResetArmCounters(s);
     ResetObservedHeld();
-    // segment_count is kept; the splice adds one.
     s->mode = MODE_PLAY;
-    g_contArmed = 1;  // the only place the splice gate opens
+    g_contArmed = 1;
     s->cont_splice_approved = 0;
-    // gate_align_rec is kept: the controller staged it for this arm.
     g_cyclePendingLog = 5;
 }
 
 static void BeginRestart(TasSharedState* s) {
-    // Left armed, a CONT would splice into REC on the rebuilt level.
     if (s->mode != MODE_OFF) {
         ApplyStopTransition(s, s->cont_suppress_input != 0);
     }
-    f5restart::Cancel();  // a new request replaces an unfinished one
+    f5restart::Cancel();
     f5restart::Request();
     s->restart_state = 1;
-    // Alignment is staged after the restart; anything older is stale.
     ClearGateAlign(s);
-    g_cyclePendingLog = 7;  // "restart initiated"
+    g_cyclePendingLog = 7;
 }
 
-// The pump calls this too: a CONT parked at its splice runs no ticks.
 static bool TryProcessRestartCommand(TasSharedState* s) {
     const LONG cmd = InterlockedCompareExchange((volatile LONG*)&s->command, CMD_IDLE, CMD_IDLE);
     if (cmd != CMD_RESTART) return false;
@@ -424,7 +333,6 @@ static bool TryProcessRestartCommand(TasSharedState* s) {
     return true;
 }
 
-// tas_test crash-report: fault inside a game call, as a real one would.
 static void TryProcessTestFault(TasSharedState* s) {
     if (s->command != CMD_TEST_FAULT) return;
     crash::ScopedGameCall call(TAS_GAME_CALL_TEST_FAULT);
@@ -434,16 +342,12 @@ static void TryProcessTestFault(TasSharedState* s) {
     *(volatile uint32_t*)nullptr = 0;
 }
 
-// From the message pump, while Supreme::Cycle may be stopped. RESTART only
-// in a race: nothing polls F5 at the menus.
 static void ProcessFrozenCommands(TasSharedState* s) {
     TryProcessTestFault(s);
     if (!TryProcessStopCommand(s) && s->game_in_game) TryProcessRestartCommand(s);
 }
 
-// Runs on the per-tick path: ring log only.
 static void ProcessCommand(TasSharedState* s) {
-    // Acquire-read of command; the Rust writer stores it last, with Release.
     uint32_t cmd = (uint32_t)InterlockedCompareExchange(
         (volatile LONG*)&s->command, CMD_IDLE, CMD_IDLE);
     if (cmd == CMD_IDLE) return;
@@ -455,11 +359,9 @@ static void ProcessCommand(TasSharedState* s) {
         TryProcessRestartCommand(s);
         return;
     }
-    if (cmd == CMD_TEST_FAULT) return;  // the pump's
+    if (cmd == CMD_TEST_FAULT) return;
 
     const bool arm = cmd == CMD_ARM_PLAY || cmd == CMD_ARM_CONTINUE || cmd == CMD_ARM_REC;
-    // Release first, or the observer keeps the keys: ResetArmCounters forgets
-    // them, and a press can still be queued after the last mask went neutral.
     if (arm) {
         ReleaseTasInput(s, g_cycleCaveAddr);
     }
@@ -470,8 +372,6 @@ static void ProcessCommand(TasSharedState* s) {
         case CMD_ARM_CONTINUE: ArmContinue(s);  break;
     }
 
-    // arm_generation is the controller's "arm landed" signal, so it is the
-    // arm's last store (x86 keeps store order). Refused arms bump it too.
     if (arm) {
         g_predictedGate = 0;
         s->gate_index = 0;
@@ -482,7 +382,6 @@ static void ProcessCommand(TasSharedState* s) {
     InterlockedCompareExchange((volatile LONG*)&s->command, CMD_IDLE, (LONG)cmd);
 }
 
-// Called from the message pump, outside Supreme::Cycle.
 static void FlushPendingLog() {
     uint32_t log = g_cyclePendingLog;
     if (!log) return;
@@ -500,10 +399,6 @@ static void FlushPendingLog() {
     }
 }
 
-// Called before each cycle as well as after the last prefix tick: approval
-// arrives while the tick cave is parked at the splice, and running another
-// PLAY tick on resume would duplicate it. An aligned prefix splices only once
-// the watcher approves it.
 static void CompleteContinueSplice(TasSharedState* s) {
     uint32_t aligned_splice = GateAlignedSplicePos(
         s->continue_from_frame, LiveGate(s), s->gate_align_rec);
@@ -512,8 +407,6 @@ static void CompleteContinueSplice(TasSharedState* s) {
             && (s->gate_align_rec == 0 || s->cont_splice_approved != 0)) {
         uint32_t rec_splice = s->continue_from_frame;
         s->recorded_count = rec_splice;
-        // The new take is one held-model recording: an injected prefix
-        // becomes the held state its replay produced.
         if (s->input_model != TAS_INPUT_MODEL_HELD && rec_splice <= TAS_MAX_TICKS) {
             const uint32_t off = heldkeys::ConvertInjectedPrefix(
                 (uint8_t*)s->input_log, g_observedHeld, g_observedSeen, rec_splice,
@@ -521,12 +414,8 @@ static void CompleteContinueSplice(TasSharedState* s) {
             if (off) LogRing(s, LOG_WARN, "CONT: the replayed prefix held keys its simulation did not");
             s->input_model = TAS_INPUT_MODEL_HELD;
         }
-        // The replay's keys stay the DLL's (a STOP still releases them) until
-        // the first REC tick hands over to the physical keyboard.
         g_recReconcile = true;
         s->cont_suppress_input = 0;
-        // Switch to the resume speed on the splice tick itself, not when the
-        // UI notices, or the take starts at the catch-up rate.
         if (s->cont_resume_speed > 0.0f) {
             s->playback_speed = s->cont_resume_speed;
         }
@@ -547,7 +436,6 @@ static void CompleteContinueSplice(TasSharedState* s) {
     }
 }
 
-// Publish the live position and velocity in every mode.
 static void PublishLivePosition(TasSharedState* s) {
     float p[3];
     if (!SafeCopy(s->player_ptr + GameAddresses::PLAYER_X, p, sizeof p)) return;
@@ -559,7 +447,6 @@ static void PublishLivePosition(TasSharedState* s) {
     s->player_z = p[2];
 }
 
-// Runs in every mode; see f5_restart_cave.hpp.
 static void StepInProcessRestart(TasSharedState* s) {
     if (s->restart_state == 1 && f5restart::Step()) {
         s->restart_state = 2;
@@ -567,9 +454,6 @@ static void StepInProcessRestart(TasSharedState* s) {
     }
 }
 
-// The race is being left (Supreme::Stop, lifecycle_cave.hpp). Stop any armed
-// mode, and abandon a restart still holding F5, or the next race would
-// restart itself.
 static void StopForLeftRace(TasSharedState* s) {
     if (s->mode != MODE_OFF) {
         ApplyStopTransition(s, false);
@@ -585,7 +469,6 @@ static void StopForLeftRace(TasSharedState* s) {
 static void RecTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
     uint32_t index = s->recorded_count;
     if (index >= TAS_MAX_TICKS) {
-        // 10 min 55 s at 100 ticks/s. Log it so it isn't mistaken for a STOP.
         LogRing(s, LOG_WARN, "REC stopped: recording buffer full (TAS_MAX_TICKS)");
         s->mode = MODE_OFF;
         ReleaseTasInput(s, addr);
@@ -593,12 +476,8 @@ static void RecTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
         return;
     }
 
-    // Real key events reach the game; REC records the held state the
-    // observer applied for this tick, which is what steering reads.
     if (g_recReconcile) {
         g_recReconcile = false;
-        // Nothing a replay queued may land after this, then the game's keys
-        // are the physical ones and the DLL holds none.
         if (!FlushObserverQueue()) {
             LogRing(s, LOG_WARN, "REC start: could not flush the keyboard observer's queue");
         }
@@ -623,8 +502,6 @@ static void RecTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
     s->recorded_count = index + 1;
 }
 
-// Ticks since the rider's reset, from its countdown float. False when
-// unreadable.
 static bool ReadCountdownTicks(uint32_t player, uint32_t* ticks) {
     if (!player) return false;
     __try {
@@ -642,15 +519,12 @@ static bool ReadCountdownTicks(uint32_t player, uint32_t* ticks) {
 static void PlayTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
     uint32_t pos = s->playback_pos;
 
-    // An aligned replay takes its gate from the countdown at its first tick.
     uint32_t countdown = 0;
     if (s->gate_align_rec > 0 && pos == 0 && ReadCountdownTicks(s->player_ptr, &countdown)) {
         g_predictedGate = PredictedGate(pos, countdown);
     }
     const uint32_t live_gate = LiveGate(s);
 
-    // With alignment the end is gate-relative too. recorded_count comes from
-    // the UI process, so cap it.
     const uint32_t rec_count =
         s->recorded_count < TAS_MAX_TICKS ? s->recorded_count : TAS_MAX_TICKS;
     uint32_t play_end = rec_count;
@@ -667,7 +541,6 @@ static void PlayTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
         return;
     }
 
-    // Gate-relative input source; see gate_alignment.hpp.
     uint32_t src = pos;
     if (s->gate_align_rec > 0) {
         src = GateAlignedInputSource(pos, live_gate, s->gate_align_rec, rec_count);
@@ -681,13 +554,9 @@ static void PlayTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
     WriteDIBuffer(buffer, mask);
 
     if (s->input_model == TAS_INPUT_MODEL_HELD) {
-        // Held for this tick's physics: written after the observer's Update,
-        // so no queue, stamp or one-event-per-tick rule stands in between.
         if (!WithHeld([=](volatile uint8_t* held) { heldkeys::Write(held, mask); })) s->capture_ok = 0;
         g_heldWritten = true;
     } else {
-        // An injected take: keep what this tick's Update applied for a CONT
-        // splice's conversion, then queue the transitions for the next tick.
         uint8_t observed = 0;
         if (valid && src < TAS_MAX_TICKS &&
             WithHeld([&](volatile uint8_t* held) { observed = heldkeys::MaskOf(held); })) {
@@ -710,9 +579,6 @@ static void PlayTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
     CompleteContinueSplice(s);
 }
 
-// One tick's worth on the results timer, under the game's own condition
-// (finished, not in replay mode); see RESULTS_TIMER_OPERAND. Runs at
-// Supreme::Cycle entry, before EXE+0x26570 compares the timer with 3.0.
 static void StepResultsTimer() {
     using GA = GameAddresses;
     const uint32_t app = SafeRead32(ExeBase() + GA::APP_STATE_PTR_RVA);
@@ -777,8 +643,6 @@ static void __declspec(noinline) CycleCave_Logic() {
 
 static void CycleCave_Callback(SafetyHookContext&) {
     if (auto* s = g_cycleCaveState) {
-        // The physics precision the renderer set (0x007F DirectX 6/7 = 24-bit,
-        // OpenGL = 53/64), from the saved image: the hook re-initialises the FPU.
         s->fpu_control_word = g_hookFpuControlWord;
     }
     CycleCave_Logic();

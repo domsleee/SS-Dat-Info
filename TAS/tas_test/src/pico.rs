@@ -1,4 +1,3 @@
-//! The updater and test preflight share Windows physical-device discovery.
 use std::{
     process::{Command, Stdio},
     time::Duration,

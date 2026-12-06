@@ -1,4 +1,3 @@
-//! Same-speed and cross-speed transparency share the reliability procedure.
 pub fn run() -> bool {
     let cases = [(2.0, 2.0), (1.0, 2.0)].map(|(rec_speed, play_speed)| crate::cycles::Case {
         label: "Drift at speed",

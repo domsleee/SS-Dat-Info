@@ -1,8 +1,3 @@
-//! The game's own race clock (DESIGN.md "Race time"): the player's timer
-//! float, which grows by 0.01f per Player update while the race runs and
-//! which the HUD formats. Its value drifts from ticks/100 (60,000 ticks read
-//! 600.27 s), so the tick count is found by replaying the float sum.
-
 use crate::state::*;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -12,9 +7,7 @@ pub struct RaceClock {
     pub finished: bool,
 }
 
-/// The clock as last published, or None outside a race.
 pub fn race_clock(state: &TasSharedState) -> Option<RaceClock> {
-    // SAFETY: payload words of the mapping, read under race_seq.
     let (bits, flags) = with_seqlock(&state.race_seq, || unsafe {
         (
             load_u32(&state.race_clock_bits),
@@ -28,25 +21,17 @@ pub fn race_clock(state: &TasSharedState) -> Option<RaceClock> {
     })
 }
 
-/// The human rider's last finish, from the game's Finish_Point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RaceFinish {
-    /// Bumps once per finish; compare with a value read earlier.
     pub seq: u32,
-    /// Recorded (REC) or playback (PLAY) index of the tick it finished in.
     pub tick: u32,
-    /// TasMode at the finish.
     pub mode: u32,
-    /// False when a checkpoint was missed (no official time).
     pub valid: bool,
-    /// The race timer's final value.
     pub seconds: f32,
 }
 
-/// The last finish, or None before the first. `seq` counts finishes.
 pub fn race_finish(state: &TasSharedState) -> Option<RaceFinish> {
     use std::sync::atomic::Ordering;
-    // SAFETY: payload words of the mapping, read under race_finish_seq.
     let finish = with_seqlock(&state.race_finish_seq, || unsafe {
         RaceFinish {
             seq: state.race_finish_seq.load(Ordering::Relaxed) / 2,
@@ -59,7 +44,6 @@ pub fn race_finish(state: &TasSharedState) -> Option<RaceFinish> {
     (finish.seq != 0).then_some(finish)
 }
 
-/// What the HUD shows now, in centiseconds, once the race has started.
 pub fn hud_time_cs(state: &TasSharedState) -> Option<u32> {
     let clock = race_clock(state)?;
     clock
@@ -67,10 +51,6 @@ pub fn hud_time_cs(state: &TasSharedState) -> Option<u32> {
         .then(|| hud_cs(clock.seconds, extended_precision(state.fpu_control_word)))
 }
 
-/// Race ticks the clock has counted: the n with n additions of 0.01f from
-/// 0 equal to `seconds`, or None if no such n below `limit`. (The float is
-/// stored after every addition, so the sum is the same at either x87
-/// precision.)
 pub fn ticks(seconds: f32, limit: u32) -> Option<u32> {
     let mut t = 0.0f32;
     for n in 0..=limit {
@@ -85,10 +65,6 @@ pub fn ticks(seconds: f32, limit: u32) -> Option<u32> {
     None
 }
 
-/// The time the HUD shows for `seconds`, in centiseconds: MM:SS:CC with
-/// MM = ftol(t * 0.016666668f), SS = ftol(t) % 60, CC = ftol(t * 100) % 100,
-/// each truncated. `extended` = the products were computed at 53-bit x87
-/// precision (OpenGL) rather than 24-bit (DirectX).
 pub fn hud_cs(seconds: f32, extended: bool) -> u32 {
     let (mm, cc) = if extended {
         let t = seconds as f64;
@@ -106,7 +82,6 @@ pub fn hud_cs(seconds: f32, extended: bool) -> u32 {
     mm * 6000 + ss * 100 + cc
 }
 
-/// Whether an x87 control word selects more than 24-bit precision.
 pub fn extended_precision(fpu_control_word: u32) -> bool {
     (fpu_control_word >> 8) & 3 != 0
 }
@@ -134,8 +109,6 @@ mod tests {
 
     #[test]
     fn hud_shows_the_drift_the_game_shows() {
-        // The RE agent's simulation (double-precision products): 6000 ticks
-        // read 59.99, 30000 read 299.98 (4:59:98), 60000 read 600.27.
         assert_eq!(hud_cs(sum(6000), true), 5999);
         assert_eq!(hud_cs(sum(30_000), true), 4 * 6000 + 59 * 100 + 98);
         assert_eq!(hud_cs(sum(60_000), true), 10 * 6000 + 27);
@@ -149,7 +122,6 @@ mod tests {
 
     #[test]
     fn precision_can_move_the_centiseconds_by_one() {
-        // 0.01f * 100 is 1.0 in single precision and just under 1 in double.
         assert_eq!(hud_cs(0.01, false), 1);
         assert_eq!(hud_cs(0.01, true), 0);
     }

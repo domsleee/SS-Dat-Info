@@ -1,34 +1,18 @@
-//! The take in the shared recording buffer: who rode it, under which
-//! physics, on which track, in which input model, and how far its recorded
-//! trajectory is still what its input produces. The input and positions stay
-//! in the mapping; every change to them that the UI makes goes through here,
-//! so the take and its identity are replaced together.
-
 use tas_shared::TasSharedState;
 
 use crate::panels::input_script::{self, InputEvent};
 use crate::recording::{self, IdentityStamps, RecordingHistory, RecordingSnapshot};
 use crate::ui_log::UiLog;
 
-/// What the take in the buffer is. Each half is `None` when unknown.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TakeIdentity {
-    /// Physics-mode stamp (renderer + x87 precision): shown next to the live
-    /// mode; a mismatch means the buffer's inputs were recorded under
-    /// different rounding.
     pub(crate) physics: Option<String>,
-    /// Rider stamp (character · stance).
     pub(crate) rider: Option<String>,
-    /// Raw identity words. Save paths stamp the file with these, never the
-    /// live game — `None` halves stay unknown.
     pub(crate) stamps: Option<IdentityStamps>,
-    /// Track code (e.g. "FE"). PLAY/CONT refuse a take from another track:
-    /// its spawn is elsewhere, so it can never match.
     pub(crate) level: Option<String>,
 }
 
 impl TakeIdentity {
-    /// A `.tasrec` file's header; the track comes from its `<CODE>-` name.
     pub(crate) fn from_file(meta: &recording::RecordingMetadata, path: &std::path::Path) -> Self {
         Self {
             physics: meta.physics_label(),
@@ -39,7 +23,6 @@ impl TakeIdentity {
         }
     }
 
-    /// The selected history entry's stamps.
     pub(crate) fn of_current_entry(history: &RecordingHistory) -> Option<Self> {
         let entry = history
             .current_index()
@@ -63,20 +46,15 @@ impl TakeBuffer {
         self.identity.stamps.as_ref()
     }
 
-    /// The watcher's limit for this take: u32::MAX = the whole trajectory.
     pub(crate) fn trajectory_limit(&self) -> u32 {
         self.stamps()
             .map_or(u32::MAX, IdentityStamps::trajectory_limit)
     }
 
-    /// The take was recorded in this session, or its buffer now belongs to
-    /// another game: its stamps are these.
     pub(crate) fn replace_identity(&mut self, identity: TakeIdentity) {
         self.identity = identity;
     }
 
-    /// A take recorded live: by definition in the live physics mode, as the
-    /// live character / stance, on the live track.
     pub(crate) fn recorded_live(
         &mut self,
         history: &RecordingHistory,
@@ -91,15 +69,12 @@ impl TakeBuffer {
         };
     }
 
-    /// Load a `.tasrec` into the buffer, stamps and all. False when it did
-    /// not load (logged); the buffer may then be partly written.
     pub(crate) fn load_file(
         &mut self,
         state: &mut TasSharedState,
         log: &mut UiLog,
         path: &std::path::Path,
     ) -> bool {
-        // load_recording_path logs a mismatch with the live game itself.
         let Some(meta) = recording::load_recording_path(state, log, path) else {
             return false;
         };
@@ -107,8 +82,6 @@ impl TakeBuffer {
         true
     }
 
-    /// Restore the history entry `select` picks, with that entry's stamps.
-    /// Returns its tick count; None when there was nothing to restore.
     pub(crate) fn restore_from(
         &mut self,
         state: Option<&mut TasSharedState>,
@@ -126,8 +99,6 @@ impl TakeBuffer {
         Some(count)
     }
 
-    /// Take the selected history entry's stamps (it holds the take in the
-    /// buffer). False when there is no selected entry.
     pub(crate) fn adopt_current_entry(&mut self, history: &RecordingHistory) -> bool {
         match TakeIdentity::of_current_entry(history) {
             Some(identity) => {
@@ -138,8 +109,6 @@ impl TakeBuffer {
         }
     }
 
-    /// Warn when the take's physics mode or rider differs from the live
-    /// game's (24-bit DirectX vs 53-bit OpenGL round the sim differently).
     pub(crate) fn warn_live_mismatch(&self, log: &mut UiLog, history: &RecordingHistory) {
         recording::warn_identity_mismatch(
             log,
@@ -148,9 +117,6 @@ impl TakeBuffer {
         );
     }
 
-    /// The model of the take in the buffer: the loaded take's stamp, or,
-    /// with nothing loaded in this session (a UI opened on a buffer the DLL
-    /// kept), the model the DLL holds for it.
     pub(crate) fn input_model(&self, state: Option<&TasSharedState>) -> u32 {
         match self.stamps() {
             Some(identity) => identity.input_model_or_injected(),
@@ -158,8 +124,6 @@ impl TakeBuffer {
         }
     }
 
-    /// The track of the take in the buffer: its stamp, else its spawn
-    /// position when that is unambiguous. None = unknown.
     pub(crate) fn level(&self, state: Option<&TasSharedState>) -> Option<String> {
         self.identity.level.clone().or_else(|| {
             let state = state?;
@@ -170,8 +134,6 @@ impl TakeBuffer {
         })
     }
 
-    /// Why the take in the buffer cannot replay in the live game, when both
-    /// sides are known: another track, rider or x87 precision.
     pub(crate) fn replay_mismatch(
         &self,
         state: &TasSharedState,
@@ -187,8 +149,6 @@ impl TakeBuffer {
                 ));
             }
         }
-        // Character and stance are set when the level is entered from the
-        // menu, so the advice names the screen; a restart does not change them.
         if let Some(advice) =
             tas_shared::rider_mismatch_advice(self.identity.rider.as_deref(), live_rider)
         {
@@ -213,9 +173,6 @@ impl TakeBuffer {
         None
     }
 
-    /// Write an edit's full event list over the stopped take's input.
-    /// Past the first changed tick the recorded trajectory is stale, so the
-    /// take's watcher must stop there.
     pub(crate) fn apply_edit(&mut self, state: &mut TasSharedState, events: &[InputEvent]) {
         let total = state.recorded_count;
         let len = (total as usize).min(state.input_log.len());
@@ -236,9 +193,6 @@ impl TakeBuffer {
         }
     }
 
-    /// At a CONT splice, take the replayed prefix as the new take's
-    /// trajectory. Past an input edit the recorded one is stale, and the
-    /// replay is what the take's input produces; before it they are equal.
     pub(crate) fn adopt_replayed_prefix(state: &mut TasSharedState, splice: u32) {
         let rec_gate = recording_gate(state);
         let live_gate = state.gate_index;
@@ -253,9 +207,6 @@ impl TakeBuffer {
     }
 }
 
-/// The take's gate (its first-moving frame), or 0 if it never moves. Uses
-/// the shared `detect_first_moving` so the app and the harness align
-/// identically.
 pub(crate) fn recording_gate(state: &TasSharedState) -> u32 {
     tas_shared::align::detect_first_moving(&state.rec_coords, state.recorded_count).unwrap_or(0)
 }

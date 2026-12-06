@@ -1,6 +1,3 @@
-//! The DLL's crash record (DESIGN.md "Crashes"), read from the mapping after
-//! the game process is gone.
-
 use std::sync::atomic::Ordering;
 
 use crate::state::*;
@@ -9,28 +6,22 @@ use crate::state::*;
 pub struct CrashRecord {
     pub code: u32,
     pub address: u32,
-    /// Empty when the address was in no known module.
     pub module: String,
     pub module_offset: u32,
     pub game_call: u32,
 }
 
-/// What the game process left behind when it went away.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GameExit {
     Crashed(CrashRecord),
-    /// Closed through ExitProcess.
     Clean,
-    /// Neither: killed, or a fault the DLL never saw.
     Unexplained,
 }
 
-/// The exit of game process `pid`, from a mapping that outlived it.
 pub fn game_exit(state: &TasSharedState, pid: u32) -> GameExit {
     if let Some(record) = crash_record(state, pid) {
         return GameExit::Crashed(record);
     }
-    // SAFETY: shared mapping; the DLL writes it once, at process exit.
     if unsafe { std::ptr::read_volatile(&state.game_exit_clean) } != 0 {
         GameExit::Clean
     } else {
@@ -38,12 +29,10 @@ pub fn game_exit(state: &TasSharedState, pid: u32) -> GameExit {
     }
 }
 
-/// The last fault the DLL recorded for game process `pid`, if any.
 pub fn crash_record(state: &TasSharedState, pid: u32) -> Option<CrashRecord> {
     if state.crash_seq.load(Ordering::Acquire) == 0 {
         return None;
     }
-    // SAFETY: shared mapping; the DLL wrote these before it bumped crash_seq.
     let read = |v: &u32| unsafe { std::ptr::read_volatile(v) };
     if read(&state.crash_pid) != pid {
         return None;
@@ -146,7 +135,6 @@ mod tests {
 
     #[test]
     fn a_crash_beats_a_clean_exit() {
-        // The game's kernel-error dialog exits through ExitProcess.
         let mut state = zeroed_boxed();
         crashed(&mut state);
         state.game_exit_clean = 1;

@@ -1,15 +1,3 @@
-//! End-to-end save/reload/replay test: the workflow tas_ui exercises in real
-//! use, and the one no other mode covers.
-//!
-//!   1. Record a fresh trajectory in this session (via Pico HID).
-//!   2. Save the recording to a `.tasrec` file on disk.
-//!   3. Kill the game.
-//!   4. Revive — fresh game, fresh DLL injection, fresh shared memory.
-//!   5. Load the `.tasrec` from disk into shared memory and replay it.
-//!   6. Verify zero drift (rec_coords vs play_coords bit-identical).
-//!
-//! Fails if anything in the persistence path loses state the replay needs.
-
 use std::thread;
 use std::time::Duration;
 
@@ -21,8 +9,6 @@ use crate::harness;
 use crate::patterns;
 use crate::replay;
 
-/// Long enough that the watcher's bit-exact window, min(ticks past the gate,
-/// 1024), covers real post-input motion: pattern + tail is ~1200 ticks.
 const PATTERN: &str = "LR";
 const HOLD_TICKS: u32 = 500;
 const TAIL_NEUTRAL_TICKS: u32 = 200;
@@ -112,7 +98,6 @@ pub fn run() -> bool {
 
     println!("\n--- Phase 4: Revive game + reload recording ---");
     let mut client = harness::ensure_game_running();
-    // Revival may start a new UI that owns COM7 and the command channel.
     harness::ensure_exclusive_runtime_ownership(&mut client, "save/reload replay");
     harness::print_status(&client);
 

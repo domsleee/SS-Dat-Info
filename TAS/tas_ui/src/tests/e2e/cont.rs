@@ -1,12 +1,6 @@
-//! CONT over an edited take, observed by the UI only after the splice.
-
 use super::editing::delete_the_left_block;
 use super::*;
 
-/// The DLL clears the splice marker at the splice. A UI that first looks
-/// some REC ticks later must still adopt the replayed prefix (gate-relative,
-/// with the live gate unequal to the recording's), leave REC's own ticks
-/// alone, save the whole take, and that take must then replay exactly.
 #[test]
 fn cont_over_an_edit_adopts_the_replayed_prefix() {
     let mut h = Harness::with_standard_take();
@@ -17,7 +11,6 @@ fn cont_over_an_edit_adopts_the_replayed_prefix() {
     h.click("transport.from");
     h.clear_field();
     h.type_text("150");
-    // The arm lands 4 ticks later than REC's did: the gates differ.
     h.game().delays.push((TasCommand::ArmContinue, 4));
     h.game().keyboard = Box::new(|i| if (160..190).contains(&i) { LEFT } else { 0 });
     h.click("transport.cont");
@@ -71,10 +64,6 @@ fn cont_over_an_edit_adopts_the_replayed_prefix() {
     assert_eq!(h.app.view.drift.tracker.max_drift(), 0.0);
 }
 
-/// The frame that first sees REC adopts the replayed prefix and drops the
-/// edit limit before the drift scan judges the splice. Scanned first, the
-/// verdict would be skipped (the old limit is before the splice) or would
-/// compare the replay with the stale trajectory.
 #[test]
 fn the_splice_is_judged_after_the_prefix_is_adopted() {
     let mut h = Harness::with_standard_take();

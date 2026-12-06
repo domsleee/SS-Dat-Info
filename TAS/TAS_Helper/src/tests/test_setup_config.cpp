@@ -1,6 +1,3 @@
-// Unit tests for the exact game-config pointer chain used by level and stance
-// detection. Pure logic, no live process or Windows APIs.
-
 #include "../setup_config_parse.hpp"
 #include "../level_path_parse.hpp"
 #include "check.hpp"
@@ -98,8 +95,6 @@ int main() {
     }
 
     {
-        // Village Hard intentionally uses Village's easy shadow path. The path
-        // supplies area 2; the config must supply Hard to avoid mislabelling it.
         Fixture fixture("Village", "Hard", 0);
         check(DetectedLevel(fixture, 2) == 8,
               "Village Hard resolves to level 8 even when its asset path says easy");

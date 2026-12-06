@@ -1,6 +1,3 @@
-# Compile and run the C++ unit suites (TAS/TAS_Helper/src/tests/test_*.cpp) with
-# every child window hidden. A console taking the foreground pauses the windowed
-# game, so nothing here may open one.
 $ErrorActionPreference = 'Stop'
 
 function Invoke-Hidden {
@@ -16,12 +13,7 @@ function Invoke-Hidden {
     }
     if ($ArgList -and $ArgList.Count -gt 0) { $params.ArgumentList = $ArgList }
     $p = Start-Process @params
-    # Wait for the compiler/test command, not unrelated descendants such as
-    # Visual Studio's vctip telemetry process, which can stay alive indefinitely.
     $p.WaitForExit()
-    # Write-Host, NOT the pipeline: everything a function emits becomes its
-    # return value in PowerShell, and the caller compares that value to 0 -
-    # log lines in the pipeline would turn every success into a false failure.
     Get-Content $out | ForEach-Object { Write-Host $_ }
     Get-Content $err | ForEach-Object { Write-Host $_ }
     Remove-Item $out, $err -Force -ErrorAction SilentlyContinue
@@ -41,30 +33,17 @@ $suites = Get-ChildItem -Path (Join-Path $PSScriptRoot '..\TAS_Helper\src\tests'
     Sort-Object Name
 if (-not $suites) { throw 'no test_*.cpp suites found' }
 
-# A private directory per run: fixed exe/obj names in %TEMP% collide between
-# concurrent runs, and a stale locked exe fails the next compile.
 $work = Join-Path $env:TEMP ('tas_test_dll_' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $i = 0
     foreach ($src in $suites) {
         $name = $src.BaseName -replace '^test_', ''
-        # Numbered, not named: a 32-bit exe with "setup" in its name trips
-        # Windows installer detection and refuses to start without elevation.
         $exe = Join-Path $work ('suite{0:D2}.exe' -f $i++)
-        # A batch file instead of `cmd /c "<quoted> && <quoted>"`: Start-Process
-        # re-quotes the joined argument and cmd's quote-stripping rules then
-        # mangle the inner quotes. A single batch-file path has no nesting.
         $batch = Join-Path $work "build_$name.cmd"
         @(
-            # VsDevCmd runs a bare `vswhere.exe` from a pushd'd directory; with
-            # NoDefaultCurrentDirectoryInExePath set in the environment cmd
-            # refuses that lookup and prints "'vswhere.exe' is not recognized".
             '@set NoDefaultCurrentDirectoryInExePath='
-            # -arch=x86: the DLL is Win32-only, so the suites must see the same
-            # pointer width and size_t as the shipped build.
             "@call `"$vsPath\Common7\Tools\VsDevCmd.bat`" -arch=x86 -no_logo"
-            # Two backslashes: cl's argv parsing reads \" as a literal quote.
             "@cl /nologo /EHsc /std:c++17 /Fe:`"$exe`" /Fo:`"$work\\`" `"$($src.FullName)`""
             "@exit /b %errorlevel%"
         ) | Set-Content -Path $batch -Encoding ascii

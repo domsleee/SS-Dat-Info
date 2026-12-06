@@ -1,4 +1,3 @@
-//! Timing gates require every planned trial, not a median of surviving runs.
 pub fn complete_median(samples: &mut [f64], expected: usize) -> Option<f64> {
     if expected == 0
         || samples.len() != expected

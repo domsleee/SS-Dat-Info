@@ -1,6 +1,3 @@
-//! Regression suite: distinct input contracts, each REC -> PLAY -> drift
-//! check -> certificate row.
-
 use serde::Serialize;
 use tas_shared::input_bits;
 
@@ -9,7 +6,6 @@ use crate::gates;
 use crate::harness;
 use crate::patterns::{self, PatternStep};
 
-/// A single regression test case definition.
 #[derive(Debug, Clone)]
 pub struct RegressionCase {
     pub name: String,
@@ -17,7 +13,6 @@ pub struct RegressionCase {
     pub pattern_str: String,
 }
 
-/// Result of running one regression case; also the certificate's row.
 #[derive(Debug, Serialize)]
 pub struct CaseResult {
     pub name: String,
@@ -33,8 +28,6 @@ pub struct CaseResult {
     pub error: Option<String>,
 }
 
-/// Cover direction, duration, release/repress, jump and modifier behavior without
-/// repeating prefixes of the same alternating sequence.
 pub fn build_cases() -> Vec<RegressionCase> {
     vec![
         case_pattern("right_first", "RLR", patterns::DEFAULT_HOLD_TICKS),
@@ -88,7 +81,6 @@ fn case_explicit(name: &str, defs: &[(u8, u32)]) -> RegressionCase {
     }
 }
 
-/// Run the full regression suite. Drives input via Pico HID for real REC.
 pub fn run() -> Vec<CaseResult> {
     let cases = build_cases();
     let mut results = Vec::new();
@@ -131,7 +123,6 @@ pub fn run() -> Vec<CaseResult> {
         results.push(result);
     }
 
-    // Summary
     let passed = results.iter().filter(|r| r.all_gates_pass).count();
     println!(
         "\n=== Regression Summary: {}/{} passed ===",
@@ -156,21 +147,17 @@ fn run_single_case(
     client: &mut tas_shared::TasSharedMemoryClient,
     case: &RegressionCase,
 ) -> CaseResult {
-    // Phase 1: Record
     if !harness::restart_and_stabilize_inprocess(client) {
         return error_result(case, "Game not alive after restart (REC phase)");
     }
 
     harness::arm_rec(client);
-    // Include the stationary countdown so the product's gate-aligned replay
-    // can reconstruct the run. Drive short patterns only after physics starts.
     std::thread::sleep(std::time::Duration::from_millis(3500));
     if let Err(error) = harness::drive_pico_steps(&case.steps) {
         harness::stop(client);
         return error_result(case, &error);
     }
 
-    // Capture the final hardware release before stopping the recorder.
     std::thread::sleep(std::time::Duration::from_millis(200));
     let rec_count = client.state().recorded_count;
     harness::stop(client);
@@ -190,7 +177,6 @@ fn run_single_case(
     let live_transitions = drift::count_transitions(&client.state().input_log, rec_count as usize);
     println!("  Live transitions: {}", live_transitions);
 
-    // Phase 2: Playback
     let (rec_gate, play_gate) = match harness::restart_play_aligned_inprocess(client) {
         Some(gates) => gates,
         None => return error_result(case, "Product PLAY alignment failed"),
@@ -202,7 +188,6 @@ fn run_single_case(
         return error_result(case, "Playback timeout");
     }
 
-    // Assess
     let assessment = gates::run_gates(client.state(), rec_count, rec_gate, play_gate);
     assessment.print_summary();
     let n = rec_count as usize;

@@ -1,8 +1,6 @@
 #pragma once
 #include <windows.h>
 
-// Only DLL owners hold this handle; UI clients may retain the data mapping
-// after a game exits. Reject a second owner without rejecting those clients.
 class MappingOwner {
     HANDLE handle_ = nullptr;
 public:

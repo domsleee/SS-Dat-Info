@@ -1,4 +1,3 @@
-//! Ordered live regression plans. UI owns the game first; menu navigation runs last.
 use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -27,7 +26,6 @@ fn stage(name: &'static str, args: &[&str]) -> Stage {
     }
 }
 
-// @ arguments resolve through the same fixture locator as individual modes.
 const FULL_CASES: &[(&str, &[&str])] = &[
     ("segment", &[]),
     ("replay", &["@FE-tremendous.tasrec", "--iterations", "1"]),
@@ -67,7 +65,6 @@ const FULL_CASES: &[(&str, &[&str])] = &[
     ("dialog-e2e", &[]),
 ];
 
-// Every mode is either run or explicitly accounted for. New modes must update this contract.
 #[cfg(test)]
 const EXCLUDED: &[(&str, &str)] = &[
     (
@@ -146,7 +143,6 @@ pub(crate) fn wait_child(child: &mut Child, timeout: Duration) -> Result<ExitSta
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
-                    // Exact owned child tree, never an image-name kill.
                     let _ = Command::new("taskkill")
                         .args(["/F", "/T", "/PID", &child.id().to_string()])
                         .creation_flags(0x08000000)
@@ -190,7 +186,6 @@ fn preflight(stages: &mut [Stage], full: bool, executable: &Path) -> Result<(), 
         }
     }
     if full {
-        // These are also consumed internally by named cases, not passed in argv.
         for name in [
             "FE-tremendous.tasrec",
             "FE-10065.tasrec",
@@ -201,8 +196,6 @@ fn preflight(stages: &mut [Stage], full: bool, executable: &Path) -> Result<(), 
         if std::env::var("NO_REVIVE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
             return Err("live-full includes save-reload and cannot use NO_REVIVE=1".into());
         }
-        // The root justfile exports SUPREME_FOLDER even when unset (as ""), so
-        // treat blank as missing rather than reporting a missing Supreme.exe.
         let folder = crate::harness::required_env("SUPREME_FOLDER")?;
         for relative in [
             "Supreme.exe",
@@ -229,7 +222,6 @@ fn preflight(stages: &mut [Stage], full: bool, executable: &Path) -> Result<(), 
             return Err("Live suite requires a resolved Forest Easy race".into());
         }
     }
-    // A launch through Supreme.exe starts a tas_ui that holds the Pico port.
     crate::harness::stop_competing_tas_ui_writer();
     crate::harness::open_pico_after_release(Duration::from_secs(5))?;
     Ok(())
@@ -332,9 +324,6 @@ fn run_plan(
                     Err(format!("{status}; see {}", log_path.display()))
                 }
             });
-            // Natural PLAY completion is not ordinary STOP: aligned transport
-            // can leave restart/input protection installed. Retire that state
-            // even if the child failed or timed out, before another case starts.
             finish_stage(result, cleanup_stage)
         },
         |stages| {
@@ -381,7 +370,6 @@ fn cleanup_stage() -> Result<(), String> {
         return Err("Stage cleanup: input protection remained set after STOP".into());
     }
     client.state_mut().playback_speed = 1.0;
-    // A stage that relaunched the game also started a tas_ui holding the port.
     crate::harness::stop_competing_tas_ui_writer();
     let mut pico = crate::harness::open_pico_after_release(Duration::from_secs(5))?;
     if !pico.send(255) {

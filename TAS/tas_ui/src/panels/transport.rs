@@ -9,10 +9,6 @@ pub enum Action {
     Undo,
     Redo,
     SetContinueFrame(u32),
-    /// Set the CONT resume speed *while catch-up is in flight*. During catch-up
-    /// `playback_speed` is the catch-up multiplier, so the speed buttons can't
-    /// write it directly — they emit this instead, and main.rs restages the
-    /// resume speed (and shared `cont_resume_speed`) the splice will drop to.
     SetResumeSpeed(f32),
     Log(String),
 }
@@ -23,25 +19,14 @@ pub struct TransportProps<'a> {
     pub continue_from: &'a mut u32,
     pub continue_from_text: &'a mut String,
     pub playback_speed: &'a mut f32,
-    /// CONT catch-up multiplier, shown in the CONT tooltip and caption.
     pub cont_catchup_speed: f32,
     pub history: &'a RecordingHistory,
     pub state: &'a TasSharedState,
-    /// A CONT catch-up replay is in flight.
     pub catchup_active: bool,
-    /// Speed playback drops to at the splice (the play speed otherwise).
     pub resume_speed: f32,
-    /// False while the game sits in a menu / pause / dialog (engine cycle
-    /// frozen, or not in a level at all). Arming from there fires an F5 into
-    /// a stopped engine, so REC/PLAY/CONT gray out. STOP stays available -
-    /// it is the escape hatch and must work everywhere.
     pub arming_allowed: bool,
 }
 
-/// Why an arm would be refused right now, or `None` when it may go ahead.
-/// The ONE rule behind the REC / PLAY / CONT buttons' enablement and the
-/// F9 / F10 / F12 shortcuts (in-window and global): a key must never do what
-/// the greyed-out button refuses.
 pub(crate) fn arm_refusal(
     command: TasCommand,
     mode: TasMode,
@@ -60,10 +45,6 @@ pub(crate) fn arm_refusal(
     }
 }
 
-/// Resolve the "From:" box into the splice frame an arm will use. Unparsable
-/// text is an error — the box keeps what the user typed so they can see why —
-/// a number is clamped to the recording and written back to both the value and
-/// the box, so the frame that arms is always the frame that is displayed.
 pub(crate) fn resolve_continue_frame(
     text: &mut String,
     continue_from: &mut u32,
@@ -83,7 +64,6 @@ pub(crate) fn resolve_continue_frame(
     }
 }
 
-/// Button text, coloured and bold while that transport is active.
 fn lit(text: &str, active: bool, color: egui::Color32) -> egui::RichText {
     let text = egui::RichText::new(text);
     if active {
@@ -114,7 +94,6 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
         let is_rec = mode == TasMode::Rec;
         let is_play = mode == TasMode::Play;
 
-        // F-key labels live in tooltips so the buttons stay narrow.
         let rec_text = lit("\u{23FA} REC", is_rec, egui::Color32::from_rgb(255, 60, 60));
         let rec = ui
             .add_enabled(
@@ -128,7 +107,6 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
             actions.push(Action::RestartThen(TasCommand::ArmRec));
         }
 
-        // PLAY button (green when playing, but not during CONT catch-up)
         let play_text = lit(
             "\u{25B6} PLAY",
             is_play && !catchup_active,
@@ -156,7 +134,6 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
 
         ui.separator();
 
-        // Continue Record (green when CONT catch-up is active)
         let cont_text = lit(
             "\u{23ED} CONT",
             catchup_active,
@@ -189,10 +166,6 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
 
         if recorded > 0 {
             ui.label("from:");
-            // Tick input with an in-game-time sub-label so the typed frame can
-            // be checked against the race clock. The race timer starts at the
-            // START-LINE cross, not at first motion; anchor on the line when
-            // the track is known, else on first_moving.
             let timer_anchor = crate::panels::timeline::game_timer_anchor(state, None);
             ui.vertical(|ui| {
                 let response = ui.add_sized(
@@ -205,8 +178,6 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
                         *continue_from = parsed;
                     }
                 }
-                // On blur a number is clamped and written back; a typo is left
-                // visible (never a silent arm) and the arm paths refuse it.
                 if response.lost_focus() {
                     let _ = resolve_continue_frame(continue_from_text, continue_from, recorded);
                 }
@@ -232,7 +203,6 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
 
         ui.separator();
 
-        // Undo / Redo — icon-only buttons so the row fits beside the history rail.
         let undo_count = history.undo_depth();
         let undo = ui
             .add_enabled(undo_count > 0, egui::Button::new("\u{21A9}"))
@@ -252,9 +222,6 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
 
         ui.separator();
 
-        // Playback speed presets. They stay visible during CONT catch-up and
-        // then set the RESUME speed (what playback drops to at the splice), so
-        // the highlight follows that; otherwise the live play speed.
         let selected = if catchup_active {
             resume_speed
         } else {
@@ -270,8 +237,6 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
             };
             if ui.add_enabled(!is_off, btn).clicked() {
                 if catchup_active {
-                    // playback_speed is the catch-up multiplier here; restage
-                    // the resume speed via main.rs instead.
                     actions.push(Action::SetResumeSpeed(spd));
                 } else {
                     *playback_speed = spd;
@@ -305,7 +270,6 @@ mod tests {
     fn arm_refusal_mirrors_button_enablement() {
         use super::arm_refusal;
         use tas_shared::TasCommand;
-        // Idle in a level with a take: everything may arm.
         for cmd in [
             TasCommand::ArmRec,
             TasCommand::ArmPlay,
@@ -313,21 +277,18 @@ mod tests {
         ] {
             assert_eq!(arm_refusal(cmd, TasMode::Off, 100, true), None);
         }
-        // REC / PLAY refuse while a take is running; CONT may splice a running one.
         assert!(arm_refusal(TasCommand::ArmRec, TasMode::Rec, 100, true).is_some());
         assert!(arm_refusal(TasCommand::ArmPlay, TasMode::Play, 100, true).is_some());
         assert_eq!(
             arm_refusal(TasCommand::ArmContinue, TasMode::Rec, 100, true),
             None
         );
-        // An empty buffer has nothing to replay; CONT from it records from 0.
         assert!(arm_refusal(TasCommand::ArmPlay, TasMode::Off, 0, true).is_some());
         assert_eq!(
             arm_refusal(TasCommand::ArmContinue, TasMode::Off, 0, true),
             None
         );
         assert_eq!(arm_refusal(TasCommand::ArmRec, TasMode::Off, 0, true), None);
-        // A menu (cycle not ticking) refuses every arm.
         for cmd in [
             TasCommand::ArmRec,
             TasCommand::ArmPlay,

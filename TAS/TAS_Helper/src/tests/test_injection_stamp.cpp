@@ -1,6 +1,3 @@
-// Unit tests for injection_stamp.hpp: an injected key event's stamp must never
-// be later than the observer's time, which trails wall time.
-
 #include "../injection_stamp.hpp"
 #include "check.hpp"
 
@@ -13,10 +10,8 @@ int main() {
     InjectionStamp(5, &lo, &hi);
     check(lo == 0 && hi == 4, "stamp_is_one_window_back");
 
-    // Just after hi rolls over, the race loop's time can still be in the old
-    // window. The old floored stamp {0, now.hi} was later than it.
     const uint64_t now = Join(0x00000100, 7);
-    const uint64_t observer = Join(0xFFFFF000, 6);  // trails wall time by a few ms
+    const uint64_t observer = Join(0xFFFFF000, 6);
     InjectionStamp(7, &lo, &hi);
     check(Join(lo, hi) <= observer, "stamp_not_later_than_a_trailing_observer_across_rollover");
     check(Join(0, 7) > observer, "the_old_floored_stamp_was_later");

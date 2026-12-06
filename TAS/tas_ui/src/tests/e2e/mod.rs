@@ -1,12 +1,3 @@
-//! Headless whole-frame tests: the real `TasApp`, one `update_frame` per
-//! egui pass, against the fake game on a private mapping, with a fake clock,
-//! keyboard, game process and file pickers. Input goes through real widgets
-//! (found by their probe names after a frame) and real key events.
-//!
-//! Time only moves when the harness says so: each frame advances the world
-//! by `FRAME` first, and the app's own bounded waits advance it from
-//! inside the frame, so a STOP can be acknowledged during the wait for it.
-
 use std::cell::{RefCell, RefMut};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,18 +16,13 @@ mod editing;
 mod refusal;
 mod scheduling;
 
-/// The fake Supreme.exe.
 const GAME_PID: u32 = 4242;
-/// Game time each frame runs first.
 const FRAME: Duration = Duration::from_millis(16);
 
-/// The fake world the app's host reads: clock, game, keyboard, process,
-/// and the next answers of the file pickers.
 pub struct World {
     base: Instant,
     elapsed: Duration,
     pub game: FakeGame,
-    /// Virtual keys held right now (global shortcut polling).
     pub keys_down: Vec<i32>,
     pub foreground: Option<u32>,
     pub load_path: Option<PathBuf>,
@@ -87,8 +73,6 @@ impl host::Host for FakeHost {
     }
 }
 
-/// The standard take's keys, by REC index: R 80-100, L 110-120, R 130-170,
-/// U 180-200.
 pub fn standard_keys(i: u32) -> u8 {
     match i {
         80..100 | 130..170 => RIGHT,
@@ -111,10 +95,6 @@ impl Drop for Harness {
 }
 
 impl Harness {
-    /// The app connected to a fake FE race, a few frames in: the race is
-    /// seen ticking, so the transport is enabled. (egui hit-tests against
-    /// the previous frame, so a button enabled only this frame cannot be
-    /// clicked yet.)
     pub fn new() -> Self {
         static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -153,7 +133,6 @@ impl Harness {
         h
     }
 
-    /// A harness holding the standard take, recorded through REC.
     pub fn with_standard_take() -> Self {
         let mut h = Self::new();
         h.record(standard_keys, 230);
@@ -176,7 +155,6 @@ impl Harness {
         self.state().mode_enum()
     }
 
-    /// The take in the buffer: its input.
     pub fn input(&self) -> Vec<u8> {
         let s = self.state();
         s.input_log[..s.recorded_count as usize].to_vec()
@@ -196,7 +174,6 @@ impl Harness {
         }
     }
 
-    /// One frame: the world runs `FRAME`, then the app runs on `events`.
     pub fn frame_with(&mut self, events: Vec<Event>, modifiers: Modifiers) {
         self.world.borrow_mut().advance(FRAME);
         probe::clear();
@@ -217,7 +194,6 @@ impl Harness {
         let _ = self.ctx.run(input, |ctx| app.update_frame(ctx));
     }
 
-    /// Frames until `done`, at most `max`.
     pub fn run_until(&mut self, what: &str, max: usize, done: impl Fn(&Self) -> bool) {
         for _ in 0..max {
             if done(self) {
@@ -228,7 +204,6 @@ impl Harness {
         assert!(done(self), "{what}: not after {max} frames\n{}", self.log());
     }
 
-    /// Game time with no UI frame at all, until `done`.
     pub fn run_game_until(&mut self, what: &str, done: impl Fn(&TasSharedState) -> bool) {
         for _ in 0..100_000 {
             if done(self.state()) {
@@ -239,12 +214,10 @@ impl Harness {
         panic!("{what}: never happened");
     }
 
-    /// Where `name` was drawn last frame.
     pub fn rect(&self, name: &str) -> Rect {
         probe::rect(name).unwrap_or_else(|| panic!("no widget {name} in the last frame"))
     }
 
-    /// Press on the widget `name` in one frame, release in the next.
     pub fn click(&mut self, name: &str) {
         let at = self.rect(name).center();
         self.click_at(at);
@@ -261,19 +234,16 @@ impl Harness {
         self.frame_with(vec![button(false)], Modifiers::NONE);
     }
 
-    /// Press and release `key` in one frame.
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
         self.frame_with(key_events(key, modifiers), modifiers);
     }
 
-    /// Type `text`, one character per frame.
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
             self.frame_with(vec![Event::Text(c.to_string())], Modifiers::NONE);
         }
     }
 
-    /// Clear a focused text field.
     pub fn clear_field(&mut self) {
         self.key(Key::End, Modifiers::NONE);
         for _ in 0..8 {
@@ -294,8 +264,6 @@ impl Harness {
             .count()
     }
 
-    /// Record through the REC button with the fake keyboard on `keys`, and
-    /// STOP once `ticks` are recorded.
     pub fn record(&mut self, keys: fn(u32) -> u8, ticks: u32) {
         self.game().keyboard = Box::new(keys);
         self.click("transport.rec");
@@ -308,7 +276,6 @@ impl Harness {
         });
     }
 
-    /// Click PLAY and run until the replay is over and its cycle is done.
     pub fn play(&mut self) {
         self.click("transport.play");
         self.run_until("PLAY runs", 2000, |h| {
@@ -316,14 +283,11 @@ impl Harness {
         });
     }
 
-    /// The take's gate (first moving tick).
     pub fn rec_gate(&self) -> usize {
         let s = self.state();
         tas_shared::align::detect_first_moving(&s.rec_coords, s.recorded_count).unwrap() as usize
     }
 
-    /// Whether the last replay reproduced the take's whole trajectory, gate
-    /// to gate, bit for bit.
     pub fn replay_matches_take(&self) -> bool {
         let s = self.state();
         let rec_gate = self.rec_gate();
@@ -332,7 +296,6 @@ impl Harness {
         s.rec_coords[rec_gate..rec_gate + n] == s.play_coords[live_gate..live_gate + n]
     }
 
-    /// Whether any cycle aborted (the watcher's verdict included).
     pub fn aborted(&self) -> bool {
         self.log_count("aborted") > 0 || self.log_count("gave up") > 0
     }
@@ -350,8 +313,6 @@ pub fn key_events(key: Key, modifiers: Modifiers) -> Vec<Event> {
         .to_vec()
 }
 
-/// A take recorded through the UI replays exactly through the UI: the fake
-/// and the harness agree with the real controller.
 #[test]
 fn a_recorded_take_replays_exactly() {
     let mut h = Harness::with_standard_take();
@@ -369,12 +330,10 @@ fn a_recorded_take_replays_exactly() {
     assert_eq!(
         h.taken(),
         [
-            // REC.
             TasCommand::Stop,
             TasCommand::Restart,
             TasCommand::ArmRec,
             TasCommand::Stop,
-            // PLAY.
             TasCommand::StopForRestart,
             TasCommand::Restart,
             TasCommand::ArmPlay,
@@ -383,8 +342,6 @@ fn a_recorded_take_replays_exactly() {
     assert_eq!(h.state().owner_pid, 0, "the cycle released its ownership");
 }
 
-/// A replay that differs from the take aborts the cycle and leaves a report:
-/// the watcher is live in this harness.
 #[test]
 fn a_replay_that_differs_aborts() {
     let mut h = Harness::with_standard_take();
@@ -395,8 +352,6 @@ fn a_replay_that_differs_aborts() {
     assert_eq!(reports.count(), 1);
 }
 
-/// The UI reads the identity the fake publishes, through the same
-/// seqlocked readers as the real DLL's.
 #[test]
 fn the_ui_reads_the_identity_the_fake_publishes() {
     let mut h = Harness::new();

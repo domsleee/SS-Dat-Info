@@ -1,13 +1,3 @@
-//! A hitch must not open the live-input block. During PLAY the only input the
-//! game may see is the recording's; the block lifts only for the pause menu
-//! and dialogs so they stay usable. A frame that merely took long is not a
-//! pause.
-//!
-//! The test freezes the whole game process (a hitch on demand) while the Pico
-//! presses LEFT during an aligned replay, in a stretch where the recording
-//! holds no LEFT, then reads the game's keyboard observer: LEFT there is live
-//! input that leaked into the replay.
-
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,15 +7,10 @@ use crate::command_edges::{start_aligned_play, wait_for_recorded_index};
 use crate::harness;
 
 const LEFT: u8 = 0x01;
-/// Longer than the 250 ms the input gate treats as a pause.
 const FREEZE: Duration = Duration::from_millis(400);
-/// How long LEFT stays down after the game resumes.
 const HOLD_AFTER: Duration = Duration::from_millis(300);
-/// Recorded ticks without LEFT around the hitch.
 const FREE_WINDOW_TICKS: u32 = 200;
 
-/// First index at or after `from` that starts `len` ticks none of which
-/// presses any of `bits`.
 pub(crate) fn find_free_window(
     log: &[u8],
     count: u32,
@@ -46,7 +31,6 @@ pub fn run() -> bool {
 }
 
 fn hitch_during_play(client: &mut TasSharedMemoryClient) -> Result<String, String> {
-    // Keys only reach a foreground window.
     harness::focus_game();
     let (memory, rec_gate, live_gate) = start_aligned_play(client)?;
     client.state_mut().playback_speed = 1.0;
@@ -72,7 +56,6 @@ fn hitch_during_play(client: &mut TasSharedMemoryClient) -> Result<String, Strin
         if !keys.send(LEFT) {
             return Err("Pico LEFT press failed".into());
         }
-        // Refresh inside the firmware's 500 ms safety release.
         let start = Instant::now();
         while start.elapsed() < FREEZE {
             thread::sleep(Duration::from_millis(100));

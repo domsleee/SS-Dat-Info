@@ -1,14 +1,3 @@
-//! Catch-up SPEED regression test: the CONT catch-up at 64x must stay much
-//! faster than 1x.
-//!
-//! CONT replays frames 0..N as fast as it can before handing over to live REC.
-//! The drift and gate-alignment suites only assert WHERE the player ends up, so
-//! a catch-up that collapses back to native speed passes them. Whether a higher
-//! speed reaches a given `playback_pos` in less wall time depends on the
-//! render/cycle rate ceiling, so it is measured: median time-to-splice at 1x
-//! and 64x, asserted as a RATIO, which cancels the harness's wall-clock
-//! environment. Absolute wall time is not asserted.
-
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,32 +8,18 @@ use crate::replay;
 
 const RECORDING: &str = "FE-tremendous.tasrec";
 const SPLICE_FRAME: u32 = 2200;
-/// Stop timing just below SPLICE_FRAME: at the splice the cycle cave flips PLAY→REC and
-/// playback_pos stops advancing, so waiting for it to reach SPLICE_FRAME hangs.
 const VERIFY_FRAMES: u32 = 2199;
-/// Trials per speed; the median rejects the occasional slow restart. The 1x
-/// leg varies about 3% and the gate has ~4x headroom, so 3 is enough.
 const TRIALS: u32 = 3;
 const SPLICE_TIMEOUT_SECS: u64 = 120;
-/// The 1x and 64x speeds whose time-to-splice ratio is the catch-up speedup.
 const SLOW_SPEED: f32 = 1.0;
 const FAST_SPEED: f32 = 64.0;
-/// Minimum acceptable T_1x / T_64x. A healthy build measures ~30x, so 8x
-/// leaves headroom for machine load while a collapse toward native (ratio
-/// near 1) fails hard. The splice lands at a bit-identical position at both
-/// speeds, so speed changes only time-to-splice.
 const CATCHUP_MIN_RATIO: f64 = 8.0;
 
-/// Send ARM_CONTINUE and time how long the catch-up takes to reach
-/// VERIFY_FRAMES. Returns (wall_secs, end_coord) or None if it never got there.
 fn time_to_splice(client: &mut tas_shared::TasSharedMemoryClient) -> Option<(f64, [f32; 3])> {
-    // An earlier splice leaves playback_pos at the splice frame, which would
-    // read as "already there".
     client.state_mut().playback_pos = 0;
     let start = Instant::now();
     client.send_command(TasCommand::ArmContinue);
 
-    // Wait for the cycle cave to actually enter PLAY before polling progress.
     let mode_wait = Instant::now();
     while client.mode_volatile() != TasMode::Play as u32 {
         if mode_wait.elapsed() > Duration::from_secs(2) {
@@ -66,7 +41,6 @@ fn time_to_splice(client: &mut tas_shared::TasSharedMemoryClient) -> Option<(f64
         }
         let mode = client.mode_volatile();
         if mode == TasMode::Rec as u32 || mode == TasMode::Off as u32 {
-            // Mode flipped before we observed VERIFY_FRAMES — missed it.
             return None;
         }
         if start.elapsed() > Duration::from_secs(SPLICE_TIMEOUT_SECS) {
@@ -100,7 +74,6 @@ fn measure_speed(
             thread::sleep(Duration::from_millis(200));
             continue;
         }
-        // CMD_RESTART zeros continue_from_frame and may touch the speed.
         client.state_mut().continue_from_frame = SPLICE_FRAME;
         client.state_mut().playback_speed = speed;
         match time_to_splice(client) {
@@ -148,8 +121,6 @@ pub fn run() -> bool {
 
     let mut client = harness::ensure_game_running();
     harness::print_status(&client);
-    // tas_ui writes playback_speed=1.0 every frame, which would collapse the
-    // 64x run back to 1x.
     harness::ensure_exclusive_runtime_ownership(&mut client, "catchup-speed scaling");
     let rec = match harness::load_fixture(&mut client, RECORDING) {
         Ok(r) => r,
@@ -162,7 +133,6 @@ pub fn run() -> bool {
     let slow = measure_speed(&mut client, &rec, SLOW_SPEED);
     let fast = measure_speed(&mut client, &rec, FAST_SPEED);
 
-    // Restore a sane speed for whatever runs next / the user.
     client.state_mut().playback_speed = 1.0;
 
     println!("\n=== CATCH-UP SPEED SUMMARY ===");
@@ -175,7 +145,6 @@ pub fn run() -> bool {
         fast.speed, fast.median_secs, fast.samples
     );
 
-    // Informational: the splice should land at the same point at both speeds.
     if let (Some(a), Some(b)) = (slow.end_coord, fast.end_coord) {
         let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
         println!(

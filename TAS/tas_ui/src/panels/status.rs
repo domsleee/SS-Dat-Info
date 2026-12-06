@@ -1,27 +1,18 @@
-//! The status card (transport headline, race clock, run context, live
-//! telemetry), the drift banner under it, and the timeline header.
-
 use eframe::egui;
 use tas_shared::{TasMode, TasSharedState};
 
 use crate::drift_scan::DriftTracker;
 use crate::panels::timeline::format_game_time;
 
-/// Fixed so the card does not resize as the level / rider / clock text
-/// changes underneath it.
 const STATUS_CARD_WIDTH: f32 = 560.0;
 
 pub struct StatusProps<'a> {
-    /// The engine is ticking a level (not a menu, pause or dialog).
     pub in_game: bool,
-    /// The last recording ended by crossing the finish line at this tick.
     pub finished_at_tick: Option<u32>,
-    /// Physics / rider stamps of the take in the recording buffer.
     pub loaded_physics: Option<&'a str>,
     pub loaded_rider: Option<&'a str>,
 }
 
-/// Display name for the DLL's `level_id` (area*3 + difficulty, 9 = Practice).
 fn level_name_from_id(id: u32) -> Option<&'static str> {
     const NAMES: [&str; 10] = [
         "Forest Easy",
@@ -41,8 +32,6 @@ fn level_name_from_id(id: u32) -> Option<&'static str> {
 const WARN: egui::Color32 = egui::Color32::from_rgb(255, 140, 60);
 const DIM: egui::Color32 = egui::Color32::from_gray(150);
 
-/// Live value plus a warning glyph when the loaded take was stamped
-/// differently.
 fn stamp_row(ui: &mut egui::Ui, live: &str, loaded: Option<&str>, hover: &str, kind: &str) {
     ui.label(egui::RichText::new(live).color(DIM).size(12.0))
         .on_hover_text(hover);
@@ -96,7 +85,6 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
         let race_clock = tas_shared::race_clock::race_clock(state);
         let race_cs = tas_shared::race_clock::hud_time_cs(state).unwrap_or(u32::MAX);
 
-        // Transport on the left, race clock on the right.
         ui.horizontal(|ui| {
             ui.colored_label(
                 mode_color,
@@ -133,7 +121,6 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
             }
         });
 
-        // Stable run context: map, physics mode, rider/stance.
         ui.horizontal_wrapped(|ui| {
             if props.in_game {
                 let level = card_level.unwrap_or("Level resolving…");
@@ -180,9 +167,6 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
     });
 }
 
-/// The F12/CONT verdict banner: the splice agreement for a CONT, any measured
-/// divergence for a plain PLAY. Nothing is drawn while the tracker has no
-/// verdict.
 pub fn drift_banner(ui: &mut egui::Ui, state: &TasSharedState, tracker: &DriftTracker) {
     if !tracker.banner_visible(state) {
         return;
@@ -218,15 +202,12 @@ pub fn drift_banner(ui: &mut egui::Ui, state: &TasSharedState, tracker: &DriftTr
     ui.separator();
 }
 
-/// "Input Timeline" with the human time at a glance and the text-script route
-/// as a primary action. Returns `true` when the Text Script button was clicked.
 pub fn timeline_header(
     ui: &mut egui::Ui,
     state: &TasSharedState,
     timer_anchor: u32,
     watching_script: bool,
 ) -> bool {
-    // Race-clock time, like the timeline and history.
     let total_time = format_game_time(state.recorded_count, timer_anchor);
     let current_time = match state.mode_enum() {
         TasMode::Play => Some(format_game_time(

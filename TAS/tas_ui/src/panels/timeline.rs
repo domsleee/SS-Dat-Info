@@ -5,46 +5,32 @@ use tas_shared::input_bits::{self, ALL};
 use tas_shared::{TasMode, TasSharedState};
 
 const ROW_COLORS: &[(u8, egui::Color32)] = &[
-    (input_bits::LEFT, egui::Color32::from_rgb(100, 149, 237)), // cornflower blue
-    (input_bits::RIGHT, egui::Color32::from_rgb(255, 165, 0)),  // orange
-    (input_bits::UP, egui::Color32::from_rgb(50, 205, 50)),     // lime green
-    (input_bits::DOWN, egui::Color32::from_rgb(220, 20, 60)),   // crimson
-    (input_bits::JUMP, egui::Color32::from_rgb(186, 85, 211)),  // medium orchid
-    (input_bits::SHIFT, egui::Color32::from_rgb(255, 215, 0)),  // gold
+    (input_bits::LEFT, egui::Color32::from_rgb(100, 149, 237)),
+    (input_bits::RIGHT, egui::Color32::from_rgb(255, 165, 0)),
+    (input_bits::UP, egui::Color32::from_rgb(50, 205, 50)),
+    (input_bits::DOWN, egui::Color32::from_rgb(220, 20, 60)),
+    (input_bits::JUMP, egui::Color32::from_rgb(186, 85, 211)),
+    (input_bits::SHIFT, egui::Color32::from_rgb(255, 215, 0)),
 ];
 
-/// Smallest window the timeline will zoom to — keeps blocks grabbable and
-/// stops the brush handle from collapsing to nothing.
 const MIN_WINDOW: u32 = 60;
 
-/// Left brush handle dragged to tick `t`: stays at least MIN_WINDOW before
-/// `end` when there is room, else pins to 0. Not `clamp`, which panics when a
-/// recording shorter than MIN_WINDOW inverts the bounds.
 fn brush_start(t: i32, end: u32) -> u32 {
     t.min(end as i32 - MIN_WINDOW as i32).max(0) as u32
 }
 
-/// Right brush handle dragged to tick `t`: stays at least MIN_WINDOW past
-/// `start`, but never beyond the recording.
 fn brush_end(t: i32, start: u32, total: u32) -> u32 {
     t.max((start + MIN_WINDOW) as i32).min(total as i32).max(0) as u32
 }
 
-/// Default window (ticks = 10ms, so 6000 = 60s). Fitting the whole recording
-/// would render multi-minute runs as unreadable slivers.
 const DEFAULT_WINDOW: u32 = 6000;
 
-/// Pixels either side of a block that still belong to it, not to open space.
 const GRAB_MARGIN: f32 = 4.0;
 
-/// Shortest input a drag/box edit will produce (ticks).
 const MIN_LEN: u32 = 1;
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(120, 180, 240);
 
-/// Format a recording tick (centiseconds) on the in-game race clock. Inputs
-/// recorded before the start-line trigger deliberately have a negative clock
-/// value.
 pub fn format_game_time(tick: u32, timer_anchor: u32) -> String {
     if tick < timer_anchor {
         format!("-{}", format_recording_duration(timer_anchor - tick))
@@ -53,10 +39,6 @@ pub fn format_game_time(tick: u32, timer_anchor: u32) -> String {
     }
 }
 
-/// Recording tick where the game's race timer reads zero. Track geometry is
-/// authoritative; first movement is the fallback for recordings on an
-/// unidentified level. `take_level` is the recording's track; the live one
-/// is the fallback.
 pub fn game_timer_anchor(state: &TasSharedState, take_level: Option<&str>) -> u32 {
     let level = take_level.or(crate::level::resolved_level_code(state));
     crate::start_line::start_cross_tick(&state.rec_coords, state.recorded_count, level)
@@ -64,7 +46,6 @@ pub fn game_timer_anchor(state: &TasSharedState, take_level: Option<&str>) -> u3
         .unwrap_or(0)
 }
 
-/// Marker / status colour for the active transport.
 fn mode_color(mode: TasMode) -> egui::Color32 {
     match mode {
         TasMode::Rec => egui::Color32::from_rgb(120, 255, 120),
@@ -77,13 +58,10 @@ fn row_index(bit: u8) -> Option<usize> {
     ROW_COLORS.iter().position(|(b, _)| *b == bit)
 }
 
-/// Visible tick window `[start, end)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TimelineView {
     pub start: u32,
     pub end: u32,
-    /// The user zoomed, panned or fit. Until then the view keeps
-    /// DEFAULT_WINDOW, growing with a recording shorter than that.
     chosen: bool,
 }
 
@@ -113,7 +91,6 @@ impl TimelineView {
             self.end = 0;
             return;
         }
-        // A new or cut recording shorter than the chosen window starts over.
         if total < self.span() {
             self.chosen = false;
         }
@@ -211,7 +188,6 @@ enum DragMode {
 struct BlockDrag {
     idx: usize,
     mode: DragMode,
-    /// The event as it was when the drag began — used to describe the edit.
     orig: InputEvent,
     pointer_start_x: f32,
 }
@@ -238,33 +214,22 @@ fn dragged_event(drag: &BlockDrag, pointer_x: f32, px_per_tick: f32, total: u32)
     event
 }
 
-/// Persistent edit state for the timeline (selection + active block drag +
-/// the working event list). Lives in the app; defaults to "nothing selected".
 #[derive(Default)]
 pub struct TimelineEdit {
     pub selected: Option<InputEvent>,
     work: Vec<InputEvent>,
     drag: Option<BlockDrag>,
-    /// A Start/End value being dragged: (the selected block, its new
-    /// extent). Applied on release, like a block drag; applied per frame, a
-    /// value passing another block of the same key would merge into it.
     field: Option<(InputEvent, InputEvent)>,
 }
 
-/// What `show` wants the app to do this frame.
 #[derive(Default)]
 pub struct TimelineOutcome {
     pub continue_changed: bool,
-    /// New full event list to write into `input_log` (Some when edited).
     pub events: Option<Vec<InputEvent>>,
-    /// A gesture finished — push one undo snapshot.
     pub commit_undo: bool,
-    /// Human-readable description of the committed edit, for the history
-    /// entry (e.g. "Moved L 324→372t"). Set only when `commit_undo`.
     pub action_label: Option<String>,
 }
 
-/// Describe a block edit for the history panel.
 fn edit_action_label(mode: DragMode, orig: InputEvent, now: InputEvent) -> String {
     let k = ALL[row_index(orig.bit).unwrap_or(0)].1;
     match mode {
@@ -301,7 +266,6 @@ pub fn show(
     let editable = state.mode == TasMode::Off as u32;
 
     let runs = runs_from_log(&state.input_log, total);
-    // Keep the working event list in sync with the log while not dragging.
     if editable && edit.drag.is_none() {
         edit.work = runs.clone();
     }
@@ -349,9 +313,6 @@ pub fn show(
     let rows_bottom = rows_top + row_height * num_rows as f32;
     let axis_y = rows_bottom + 2.0;
 
-    // Wheel zoom, centred on the cursor (mutates the view before the snapshot
-    // below). Uses rect.contains rather than `response.hovered()` because the
-    // per-block widgets sit on top of the painter and steal its hover.
     if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
         if rect.contains(p) && edit.drag.is_none() {
             let scroll_y = ui.input(|i| i.raw_scroll_delta.y);
@@ -364,8 +325,6 @@ pub fn show(
         }
     }
 
-    // Snapshot the window for this frame's drawing. `to_px` owns copies so
-    // later view mutations (brush pan/zoom) don't alias it.
     let vs = view.start;
     let ve = view.end;
     let span = ve.saturating_sub(vs).max(1);
@@ -375,7 +334,6 @@ pub fn show(
         p.clamp(bar_left, bar_left + bar_width)
     };
 
-    // Status text (left) + visible range (right).
     let marker_status = match active_tick {
         Some((tick, _)) => format!(
             "{} {} · {}t",
@@ -407,7 +365,6 @@ pub fn show(
         egui::Color32::from_rgb(150, 150, 150),
     );
 
-    // Active position marker.
     if let Some((tick, mode)) = active_tick {
         let tick = tick as u32;
         if tick >= view.start && tick < view.end {
@@ -425,7 +382,6 @@ pub fn show(
         }
     }
 
-    // Row labels.
     let y_start = rows_top + 2.0;
     for (row_idx, (_, label, _)) in ALL.iter().enumerate() {
         let y = y_start + row_idx as f32 * row_height;
@@ -440,7 +396,6 @@ pub fn show(
 
     let mut block_rects: Vec<egui::Rect> = Vec::new();
     if editable {
-        // Editable: draw each run as an interactable block.
         let pxpt = bar_width / span_f;
         let work_len = edit.work.len();
         block_rects.reserve(work_len);
@@ -536,7 +491,6 @@ pub fn show(
             outcome.events = Some(edit.work.clone());
         }
     } else {
-        // Read-only: cheap painted runs.
         for (row_idx, &(bit, color)) in ROW_COLORS.iter().enumerate() {
             let y = y_start + row_idx as f32 * row_height;
             let lane = egui::Rect::from_min_size(
@@ -547,7 +501,6 @@ pub fn show(
         }
     }
 
-    // X-axis labels.
     painter.line_segment(
         [
             egui::pos2(bar_left, axis_y),
@@ -588,9 +541,6 @@ pub fn show(
         );
     }
 
-    // CONT marker: a click on open lane space sets continue_from (read-only
-    // lanes also scrub by drag). The block widgets do not reliably take every
-    // press near a thin handle, so open space is decided here.
     let lanes = egui::Rect::from_min_max(
         egui::pos2(bar_left, rows_top),
         egui::pos2(bar_left + bar_width, rows_bottom),
@@ -626,10 +576,8 @@ pub fn show(
         );
     }
 
-    // Overview brush.
     brush(ui, &runs, view, total, width, bar_left - rect.left());
 
-    // Edit controls row (Start/End/Delete) for the selected input.
     if editable {
         edit_controls(ui, edit, total, timer_anchor, &mut outcome);
     } else {
@@ -639,7 +587,6 @@ pub fn show(
     outcome
 }
 
-/// Inside the lanes and clear of every block by GRAB_MARGIN.
 fn open_lane_space(pos: egui::Pos2, lanes: egui::Rect, blocks: &[egui::Rect]) -> bool {
     lanes.contains(pos)
         && !blocks
@@ -654,7 +601,6 @@ fn lane_tick(pos: egui::Pos2, lanes: egui::Rect, view_start: u32, span: f32) -> 
     })
 }
 
-/// The selected-input editor: key label, Start/End tick boxes, Delete.
 fn edit_controls(
     ui: &mut egui::Ui,
     edit: &mut TimelineEdit,
@@ -680,8 +626,6 @@ fn edit_controls(
     let mut dragging = false;
     let mut released = false;
     let mut delete = false;
-    // Typed values apply on Enter or focus loss, dragged ones on release:
-    // never an intermediate value (typing "11500" once set a start of 1).
     let mut field = |ui: &mut egui::Ui, value: &mut u32, name: &str| {
         let r = ui.add(
             egui::DragValue::new(value)
@@ -730,7 +674,6 @@ fn edit_controls(
         return;
     }
     if changed || released {
-        // Clamp and keep start < end.
         ev.start = ev.start.min(total.saturating_sub(MIN_LEN));
         ev.end = ev.end.min(total);
         if ev.end <= ev.start {
@@ -821,9 +764,6 @@ fn brush(
             view.pan(dt, total);
         }
     }
-    // Brush handles track the absolute cursor position, not the drag delta:
-    // with deltas, a drag past the brush edge clamps and then resizes the
-    // window as soon as the cursor reverses, far outside the brush.
     let l_resp = ui
         .interact(lh, id.with("lh"), egui::Sense::drag())
         .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
@@ -846,7 +786,6 @@ fn brush(
     }
 }
 
-/// Paint `bit`'s runs, clipped to the window `[win_start, win_end)`.
 fn paint_runs(
     painter: &egui::Painter,
     runs: &[InputEvent],
@@ -906,9 +845,6 @@ fn active_timeline_tick(state: &TasSharedState) -> Option<(usize, TasMode)> {
 mod tests {
     use super::*;
 
-    /// Typing a start applies once, on Enter. Applied per keystroke, the "1"
-    /// of "11500" set a start of 1 and swallowed every block of that key
-    /// before it (the log merges them).
     #[test]
     fn a_typed_start_applies_once_on_enter() {
         let ctx = egui::Context::default();
@@ -948,7 +884,6 @@ mod tests {
             outcome
         };
         frame(vec![]);
-        // Tab focuses the Start field; clear it and type the new value.
         let mut typing = vec![key(egui::Key::Tab)];
         typing.extend(std::iter::repeat_with(|| key(egui::Key::Backspace)).take(8));
         for c in ["1", "1", "5", "0", "0"] {
@@ -968,7 +903,6 @@ mod tests {
         assert_eq!(edit.selected, Some(moved));
     }
 
-    /// A recording shorter than MIN_WINDOW must not invert the handle bounds.
     #[test]
     fn brush_handles_survive_a_recording_shorter_than_the_min_window() {
         let total = 40;
@@ -1026,8 +960,6 @@ mod tests {
         assert_eq!(dragged_event(&drag, 300.0, 1.0, 100).end, 100);
     }
 
-    /// The whole timeline in a 900x400 window over a 100-tick recording with
-    /// LEFT held over 20..60, all of it in view.
     struct Harness {
         ctx: egui::Context,
         state: Box<TasSharedState>,
@@ -1077,7 +1009,6 @@ mod tests {
             (result, output)
         }
 
-        /// The rendered LEFT block, once the layout has settled.
         fn left_block(&mut self) -> egui::Rect {
             self.frame(vec![]);
             let (_, output) = self.frame(vec![]);
@@ -1095,7 +1026,6 @@ mod tests {
                 .expect("rendered LEFT block")
         }
 
-        /// Press and release at `pos`: (CONT moved, where CONT is).
         fn click(&mut self, pos: egui::Pos2) -> (bool, u32) {
             self.frame(vec![egui::Event::PointerMoved(pos)]);
             let (a, _) = self.frame(vec![button(pos, true)]);
@@ -1175,14 +1105,10 @@ mod tests {
         }
     }
 
-    /// Clicks and drags on an input block (select, resize, move) never move
-    /// the CONT line; a click on open lane space does. Near a block edge the
-    /// grab zone belongs to the block.
     #[test]
     fn cont_line_moves_only_on_open_lane_space() {
         let mut h = Harness::new();
         let block = h.left_block();
-        // On the block: its body, both resize handles, and just outside an edge.
         for pos in [
             block.center(),
             egui::pos2(block.left() + 1.0, block.center().y),
@@ -1195,7 +1121,6 @@ mod tests {
                 "click at {pos:?} on a block moved CONT"
             );
         }
-        // A resize grabbed just past the edge, the usual way an edge is taken.
         let grab = egui::pos2(block.right() + 2.0, block.center().y);
         h.frame(vec![egui::Event::PointerMoved(grab)]);
         let mut moved_cont = h.frame(vec![button(grab, true)]).0.continue_changed;
@@ -1213,8 +1138,6 @@ mod tests {
             h.from
         );
         h.frame(vec![]);
-        // Open space: the empty RIGHT lane beside the block, and the LEFT lane
-        // well past the block's end.
         let right_lane = egui::pos2(block.center().x, block.center().y + 12.0);
         let (changed, at) = h.click(right_lane);
         assert!(
@@ -1236,9 +1159,6 @@ mod tests {
         assert_eq!(format_game_time(6_423, 300), "1:01.23");
     }
 
-    /// The take's track anchors the clock whether the live level is unknown
-    /// or another track: an FE take shown while the game is on VE still
-    /// counts from FE's start line.
     #[test]
     fn game_timer_uses_the_take_track() {
         for live_level in [u32::MAX, 6] {
@@ -1259,13 +1179,12 @@ mod tests {
 
     #[test]
     fn auto_scroll_follows_the_position() {
-        // (pos, scroll, visible, max scroll) -> new scroll
         for (pos, scroll, visible, max, want) in [
-            (50, 0, 100, 1000, 0),   // visible: stays
-            (150, 0, 100, 1000, 70), // past the end: jumps
-            (10, 200, 100, 1000, 0), // before the start: jumps back
-            (85, 0, 100, 1000, 5),   // past the margin: advances
-            (900, 0, 100, 50, 50),   // clamps to the max
+            (50, 0, 100, 1000, 0),
+            (150, 0, 100, 1000, 70),
+            (10, 200, 100, 1000, 0),
+            (85, 0, 100, 1000, 5),
+            (900, 0, 100, 50, 50),
         ] {
             assert_eq!(
                 auto_scroll_position(pos, scroll, visible, max),
@@ -1334,7 +1253,6 @@ mod tests {
         assert_eq!(v, TimelineView::chosen(900, 1000));
     }
 
-    /// REC marks the last recorded frame, PLAY the playback frame, OFF none.
     #[test]
     fn active_tick_follows_the_mode() {
         for (mode, recorded, playback, want) in [

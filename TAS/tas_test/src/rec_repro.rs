@@ -1,29 +1,10 @@
-//! REC-vs-REC reproducibility ("scuffing catcher"): record the SAME driven
-//! input pattern across two independent F5 restarts and compare the captured
-//! input logs. Catches input scuffing — dropped presses, extra presses, and
-//! systematic timing shifts between what was pressed and what got recorded.
-//!
-//! What this does NOT judge: trajectory equality. The two passes get their
-//! real keys at different wall instants (OS delivery), so a ±few-tick jitter
-//! per transition is physical, not a bug. The judge is therefore:
-//!   - each pass captures the requested per-key edges and hold durations,
-//!     and includes a stationary spawn followed by real movement;
-//!   - same number of input transitions in both passes (nothing dropped or
-//!     invented), and
-//!   - each transition lands within TOL ticks of its counterpart after
-//!     aligning both logs on their first transition (removes the arm→drive
-//!     phase offset).
-
 use crate::{harness, patterns};
 use std::thread;
 use std::time::Duration;
 use tas_shared::input_bits;
 
-/// Max per-transition timing skew after alignment. Real key delivery jitters
-/// 1-3 ticks; a scuffed recorder shifts whole runs or drops edges.
 const TOL_TICKS: i64 = 12;
 
-/// (tick, mask) at each change of the input mask.
 fn transitions(log: &[u8], count: u32) -> Vec<(u32, u8)> {
     let n = (count as usize).min(log.len());
     let mut out = Vec::new();
@@ -57,8 +38,6 @@ fn record_pass(
     let log = client.state().input_log[..(count as usize).min(tas_shared::TAS_MAX_TICKS)].to_vec();
     harness::stop(client);
     println!("    recorded {} ticks", count);
-    // Reuse this fresh capture for the spawn/countdown contract rather than
-    // recording a separate neutral run solely for rec-start.
     let start = crate::rec_start::analyze_start(
         &client.state().rec_coords[..(count as usize).min(tas_shared::TAS_MAX_TICKS)],
         count as usize,
@@ -80,7 +59,6 @@ pub fn run() -> bool {
     );
     let mut client = harness::ensure_game_running();
 
-    // Distinctive pattern: alternating taps + a long hold, ~8s total.
     let steps = patterns::build_from_explicit(&[
         (input_bits::LEFT, 60),
         (0x00, 40),
@@ -134,7 +112,6 @@ pub fn run() -> bool {
         return false;
     }
 
-    // Align on the first transition of each pass, then compare pairwise.
     let base_a = ta[0].0 as i64;
     let base_b = tb[0].0 as i64;
     let mut worst: i64 = 0;

@@ -1,4 +1,3 @@
-# Updates are maintenance operations: stop game/TAS controllers first.
 param([switch]$Check, [switch]$Force, [switch]$Recover,
       [string]$Drive, [string]$Serial=$env:TAS_PICO_SERIAL)
 $ErrorActionPreference='Stop'
@@ -58,13 +57,10 @@ try {
     }
     Write-Host "Backup: $backup"
     if ($Recover) {
-        # Exact composite USB device only. Run this script with sudo for this option.
         & pnputil /restart-device $board.instance_id
         if ($LASTEXITCODE -ne 0) { throw 'USB restart failed; run sudo pwsh -File deploy.ps1 -Recover -Force' }
         $board = Wait-Pico $board.serial
     }
-    # Full reset clears stale device-level storage protection. Pausing in REPL then
-    # prevents auto-reload from executing partially copied code or mixed boot/code.
     Reset-PicoConsole $board
     $board = Wait-Pico $board.serial
     $console = Enter-PicoConsole $board

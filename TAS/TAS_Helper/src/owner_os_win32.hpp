@@ -2,7 +2,6 @@
 #include <windows.h>
 #include "controller_owner.hpp"
 
-// The real OS calls behind OwnerTracker.
 namespace owner_os {
 
 inline void* Open(uint32_t pid) {
@@ -28,4 +27,4 @@ inline void Close(void* handle) { CloseHandle(handle); }
 
 inline constexpr OwnerOs kWin32{&Open, &Created, &Poll, &Close};
 
-}  // namespace owner_os
+}

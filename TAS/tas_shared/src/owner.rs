@@ -1,37 +1,22 @@
-//! Controller ownership (DESIGN.md "Controller ownership"). A controller
-//! registers before it drives a cycle; the DLL keeps a handle to its process
-//! and stops the TAS if it exits without releasing.
-
 use std::sync::atomic::Ordering;
 
 use crate::state::*;
 
-/// What the DLL answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerAnswer {
     Owned,
-    /// Another live process owns the TAS.
-    Busy {
-        owner_pid: u32,
-    },
-    /// The DLL could not open or verify this process.
+    Busy { owner_pid: u32 },
     Refused(u32),
-    /// A request from another process replaced this one before the DLL
-    /// read it.
     Superseded,
 }
 
-/// This process's identity: its pid and creation time (FILETIME), which
-/// the DLL checks so a reused pid cannot pass as the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: u32,
     pub created: u64,
 }
 
-/// Write a request and bump the sequence. Returns the sequence to wait for.
 pub fn owner_request_submit(state: &mut TasSharedState, kind: u32, who: ProcessIdentity) -> u32 {
-    // SAFETY: shared mapping; the DLL reads these after it sees the new sequence.
     unsafe {
         std::ptr::write_volatile(&mut state.owner_request_kind, kind);
         std::ptr::write_volatile(&mut state.owner_request_pid, who.pid);
@@ -47,11 +32,9 @@ pub fn owner_request_submit(state: &mut TasSharedState, kind: u32, who: ProcessI
         .wrapping_add(1)
 }
 
-/// The DLL's answer to request `seq`, once it has one.
 pub fn owner_request_answer(state: &TasSharedState, seq: u32, pid: u32) -> Option<OwnerAnswer> {
     let ack = state.owner_ack_seq.load(Ordering::Acquire);
     if ack == seq {
-        // SAFETY: shared mapping; written by the DLL before it stored the ack.
         let (result, owner_pid) = unsafe {
             (
                 std::ptr::read_volatile(&state.owner_result),
@@ -60,8 +43,6 @@ pub fn owner_request_answer(state: &TasSharedState, seq: u32, pid: u32) -> Optio
         };
         return Some(decode(result, owner_pid));
     }
-    // Acked past ours: the DLL answered a later request instead. Ours still
-    // won only if the owner it published is this process.
     if ack.wrapping_sub(seq) < u32::MAX / 2 {
         let owner_pid = unsafe { std::ptr::read_volatile(&state.owner_pid) };
         return Some(if owner_pid == pid {
@@ -127,7 +108,6 @@ pub fn current_process_identity() -> ProcessIdentity {
         ) -> i32;
     }
     let (mut c, mut e, mut k, mut u) = Default::default();
-    // SAFETY: the pseudo-handle needs no closing; the out-params are locals.
     unsafe {
         GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u);
     }

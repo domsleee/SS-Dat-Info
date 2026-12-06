@@ -1,31 +1,8 @@
-//! `tas_test level-seq`: the level-context seqlock is actually WIRED UP.
-//!
-//! A seqlock writer that is never called is invisible to every other check:
-//! the fields are still written, the sequence sits at 0, and a reader that
-//! sees an even, unchanged sequence accepts everything. So this asserts the
-//! one thing a dead writer cannot fake, that the DLL has executed the
-//! sequence:
-//!
-//!   1. SEQUENCE IS NON-ZERO. `Start()` publishes once during DLL init, so a
-//!      live DLL always has seq >= 2.
-//!   2. SEQUENCE IS EVEN at rest. Persistently odd means the writer died
-//!      between its two increments and every reader is locked out.
-//!   3. READS SUCCEED. A reader that rejects everything is never wrong.
-//!   4. NO TORN PATH ESCAPES. Every non-empty path handed out must be a
-//!      plausible level path; a splice of two tracks generally is not.
-//!
-//! Read-only: it never sends a command.
-
 use crate::harness;
 use std::time::{Duration, Instant};
 
-/// Long enough to span several publisher cycles. `tas_test level-seq <secs>`
-/// soaks for longer, which matters on Village where two tracks share a path
-/// and scan instability shows as the context flapping.
 const OBSERVE_DEFAULT_SECS: u64 = 4;
 
-/// Mirrors the DLL's `levelpath::IsPlausible`; a spliced path fails it
-/// whenever the two tracks differ before the "tracks" segment.
 fn plausible(path: &str) -> bool {
     let l = path.to_ascii_lowercase();
     l.contains("levels") && l.contains("tracks")
@@ -38,7 +15,6 @@ pub fn run(secs: Option<u64>) -> bool {
 
     println!("\n=== level-seq: is the seqlock actually engaged? ===");
 
-    // --- 1. The writer has run at least once. ---
     let seq0 = state
         .level_ctx_seq
         .load(std::sync::atomic::Ordering::Acquire);
@@ -54,7 +30,6 @@ pub fn run(secs: Option<u64>) -> bool {
         return false;
     }
 
-    // --- 2..4. Observe. ---
     let mut reads_ok = 0usize;
     let mut reads_none = 0usize;
     let mut odd_samples = 0usize;
@@ -63,8 +38,6 @@ pub fn run(secs: Option<u64>) -> bool {
     let mut bad_path: Option<String> = None;
     let mut last_seq = seq0;
     let mut last_ctx: Option<(u32, String)> = None;
-    // On a stable track one id is seen: the DLL republishes only on a real
-    // change and goes unresolved when two scans contradict each other.
     let mut ids_seen: Vec<u32> = Vec::new();
 
     let start = Instant::now();
@@ -110,7 +83,6 @@ pub fn run(secs: Option<u64>) -> bool {
 
     let mut ok = true;
 
-    // A clean read that is not a level path is a torn read that escaped.
     if let Some(p) = bad_path {
         eprintln!(
             "\nFAIL: a clean read returned an implausible path: {:?}\n  \
@@ -122,7 +94,6 @@ pub fn run(secs: Option<u64>) -> bool {
         ok = false;
     }
 
-    // A reader that always returns None never splices either.
     if reads_ok == 0 {
         eprintln!(
             "\nFAIL: not one clean read in {} attempts.\n  \
@@ -136,8 +107,6 @@ pub fn run(secs: Option<u64>) -> bool {
         ok = false;
     }
 
-    // Two tracks in one window means the scan contradicts itself: the DLL
-    // answers by going unresolved, which the user sees as a flickering chip.
     if ids_seen.len() > 1 {
         eprintln!(
             "\nFAIL: the scan resolved to {} DIFFERENT tracks in one window: {:?}\n  \
@@ -149,7 +118,6 @@ pub fn run(secs: Option<u64>) -> bool {
         ok = false;
     }
 
-    // Persistently odd = wedged writer; transiently odd is the protocol working.
     if samples > 0 && odd_samples * 2 > samples {
         eprintln!(
             "\nFAIL: the sequence was odd in {}/{} samples — the writer looks wedged \

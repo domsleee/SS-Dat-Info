@@ -9,17 +9,10 @@
 #include "safe_read.hpp"
 #include "level_path_parse.hpp"
 
-// Publishes which track is running (level_id, level_path; see shared_state.hpp).
-// caves/lifecycle_cave.hpp calls these from the game's launch and stop points.
-// The area comes from the level path ([SG+0x1D3304]), the difficulty from the
-// game-setup object, since tracks can share a path.
 namespace levelcontext {
 
 inline uint32_t g_levelPathPtrAddr = 0;
 
-// SEH only contains faults; freed heap reads fine and can be rewritten
-// mid-copy. So require a NUL in bounds and a plausible grammar here, and
-// readLevelPath requires two agreeing samples.
 static bool readLevelPathOnce(char* out, size_t cap) {
     uint32_t p = SafeRead32(g_levelPathPtrAddr);
     if (!p) return false;
@@ -27,7 +20,7 @@ static bool readLevelPathOnce(char* out, size_t cap) {
         const char* src = (const char*)p;
         size_t n = 0;
         while (n < cap && src[n]) n++;
-        if (n == 0 || n >= cap) return false;   // no NUL in bounds => not a path
+        if (n == 0 || n >= cap) return false;
         for (size_t i = 0; i < n; i++) out[i] = src[i];
         out[n] = '\0';
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -41,23 +34,20 @@ static bool readLevelPath(char* out, size_t cap) {
     if (!readLevelPathOnce(a, sizeof(a))) return false;
     char b[TAS_LEVEL_PATH_MAX];
     if (!readLevelPathOnce(b, sizeof(b))) return false;
-    if (std::strcmp(a, b) != 0) return false;   // torn / mid-rewrite
+    if (std::strcmp(a, b) != 0) return false;
     size_t n = 0;
     while (n < cap - 1 && a[n]) { out[n] = a[n]; n++; }
     out[n] = '\0';
     return true;
 }
 
-// Seqlock writer. Interlocked increments are full barriers. Must not nest: an
-// inner pair would make the sequence even mid-write.
 template <typename F>
 static void publishContext(TasSharedState* s, F&& fn) {
-    InterlockedIncrement((volatile LONG*)&s->level_ctx_seq);   // -> odd: writing
+    InterlockedIncrement((volatile LONG*)&s->level_ctx_seq);
     fn();
-    InterlockedIncrement((volatile LONG*)&s->level_ctx_seq);   // -> even: stable
+    InterlockedIncrement((volatile LONG*)&s->level_ctx_seq);
 }
 
-// Returns area*3+diff (Practice = 9) or -1; see levelpath::LevelIdFrom.
 static int32_t identify(const char* path) {
     const int area = levelpath::AreaFrom(path);
     if (area < 0) return -1;
@@ -66,8 +56,6 @@ static int32_t identify(const char* path) {
     return levelpath::LevelIdFrom(area, setup.area, setup.difficulty);
 }
 
-// A race is running: publish a new context, unresolved if the track was not
-// identified (never as "no race").
 inline void PublishRunning(TasSharedState* s) {
     char path[TAS_LEVEL_PATH_MAX] = {};
     const bool havePath = readLevelPath(path, sizeof(path));
@@ -82,7 +70,6 @@ inline void PublishRunning(TasSharedState* s) {
     Log(std::format("Level: racing '{}' (id {})", path, id));
 }
 
-// Retry identifying an unresolved race, in the same context (no epoch bump).
 inline void RetryIfUnresolved(TasSharedState* s) {
     if (s->level_scan_epoch == s->level_epoch) return;
     char path[TAS_LEVEL_PATH_MAX] = {};
@@ -98,7 +85,6 @@ inline void RetryIfUnresolved(TasSharedState* s) {
     Log(std::format("Level: identified '{}' (id {}) after launch", path, id));
 }
 
-// The race was left (menu, track switch): resolved, no level.
 inline void PublishLeft(TasSharedState* s) {
     publishContext(s, [&] {
         s->level_path[0] = '\0';
@@ -109,16 +95,12 @@ inline void PublishLeft(TasSharedState* s) {
     });
 }
 
-// Starts as "no race"; if injected mid-race, the first Supreme::Cycle tick
-// corrects it (lifecycle_cave.hpp).
 inline void Init(TasSharedState* s, uint32_t levelPathPtrAddr) {
     g_levelPathPtrAddr = levelPathPtrAddr;
-    // Shared memory survives reinjection; a killed instance can leave the
-    // sequence odd, which would reject every read.
     if (InterlockedOr((volatile LONG*)&s->level_ctx_seq, 0) & 1) {
         InterlockedIncrement((volatile LONG*)&s->level_ctx_seq);
     }
     PublishLeft(s);
 }
 
-} // namespace levelcontext
+}

@@ -1,6 +1,3 @@
-//! Win32 bindings shared by every module that touches the game window or the
-//! screen. Every `extern` declaration lives here so a signature is declared once.
-
 use std::time::Duration;
 
 pub type Hwnd = isize;
@@ -47,7 +44,6 @@ pub const DIB_RGB_COLORS: u32 = 0;
 const SW_RESTORE: i32 = 9;
 const KEYEVENTF_KEYUP: u32 = 0x0002;
 
-/// The game's exact window title; the only thing that identifies its window.
 pub const GAME_TITLE: &[u8] = b"Supreme Snowboarding Copyright (C) 1999 by Housemarque, Inc.\0";
 
 #[link(name = "user32")]
@@ -116,9 +112,6 @@ unsafe extern "system" {
     ) -> isize;
 }
 
-/// Start `exe` in `dir` through the shell. Unlike `Command::spawn`, the new
-/// process inherits none of our handles, so a long-lived child cannot hold
-/// this process's output pipes open.
 pub fn shell_open(exe: &str, dir: &str) -> bool {
     let wide = |s: &str| {
         s.encode_utf16()
@@ -127,7 +120,6 @@ pub fn shell_open(exe: &str, dir: &str) -> bool {
     };
     let (op, file, dir) = (wide("open"), wide(exe), wide(dir));
     const SW_SHOWNORMAL: i32 = 1;
-    // Values above 32 mean success.
     unsafe {
         ShellExecuteW(
             0,
@@ -174,10 +166,6 @@ pub fn find_game_window() -> Option<Hwnd> {
     (hwnd != 0).then_some(hwnd)
 }
 
-/// Make `hwnd` the foreground window and report whether it took.
-///
-/// `SetForegroundWindow` refuses unless the caller owns the foreground thread's
-/// input, so attach to that thread first (what `AppActivate` does internally).
 pub fn bring_to_front(hwnd: Hwnd) -> bool {
     unsafe {
         if IsIconic(hwnd) != 0 {
@@ -208,7 +196,6 @@ pub fn is_window(hwnd: Hwnd) -> bool {
     unsafe { IsWindow(hwnd) != 0 }
 }
 
-/// Raw `GetAsyncKeyState`: bit 15 = down now, bit 0 = pressed since the last call.
 pub fn async_key_state(vk: i32) -> i16 {
     unsafe { GetAsyncKeyState(vk) }
 }
@@ -218,8 +205,6 @@ pub fn window_rect(hwnd: Hwnd) -> Option<Rect> {
     (unsafe { GetWindowRect(hwnd, &mut rect) } != 0).then_some(rect)
 }
 
-/// Post a key press straight into `hwnd`'s message queue. Needs no focus, so it
-/// reaches a modal dialog that blocks focus changes.
 pub fn post_key(hwnd: Hwnd, vk: u8, hold: Duration) {
     unsafe {
         PostMessageW(hwnd, WM_KEYDOWN, vk as usize, 0);
@@ -230,7 +215,6 @@ pub fn post_key(hwnd: Hwnd, vk: u8, hold: Duration) {
     }
 }
 
-/// Synthesize a key press on the system input queue (whatever has focus sees it).
 pub fn tap_key(vk: u8, hold: Duration) {
     unsafe {
         keybd_event(vk, 0, 0, 0);

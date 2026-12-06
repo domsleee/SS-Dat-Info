@@ -15,7 +15,6 @@ if ((Select-PicoDevice @($a,$b) -Serial 'BBB').data_port -ne 'COM44') { throw 'W
 if ((Select-PicoDevice @($a,$b) -Drive 'Q:\').serial -ne 'AAA') { throw 'Wrong drive selected' }
 $incomplete = [pscustomobject]@{ serial='AAA'; drive='Q:'; data_port=''; console_port='COM43' }
 Must-Fail { Select-PicoDevice @($incomplete) }
-# Mock the OS parent chain, including an unrelated same-label storage device.
 function Get-PnpDeviceProperty($InstanceId, $KeyName, $ErrorAction) {
     $parents = @{ 'disk'='storage'; 'storage'='USB\VID_2E8A&PID_000B\AAA'; 'console'='USB\VID_2E8A&PID_000B\BBB'; 'other'='root' }
     [pscustomobject]@{ Data=$parents[$InstanceId] }

@@ -1,9 +1,3 @@
-//! Everything tas_ui and tas_test share about TAS_Helper.dll: the shared-memory
-//! protocol (`state`, `platform`), the identity stamps recordings carry
-//! (`rider`, `renderer`, `level`), the menu channel (`menu`), and the policy
-//! both sides must agree on: the gate-aligned replay check (`align`) and the
-//! restart/arm/reroll transport controller (`transport`).
-
 mod layout;
 mod menu;
 #[cfg(windows)]

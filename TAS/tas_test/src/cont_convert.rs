@@ -1,11 +1,3 @@
-//! A CONT from a take recorded before the held model (DESIGN.md "REC
-//! observes, PLAY writes"). The splice converts the replayed prefix to held
-//! keys; the new take, prefix and recorded suffix alike, must then replay bit
-//! for bit under the held model over its whole length, not just the
-//! watcher's window. LEFT, jump and shift are held on the real keyboard
-//! through the splice: REC must start from them, and once they are released
-//! nothing may stay held in the observer or the key buffer.
-
 use std::thread;
 use std::time::Duration;
 
@@ -15,7 +7,6 @@ use crate::command_edges::FIXTURE;
 use crate::gamemem::GameMemory;
 use crate::{drift, harness, patterns};
 
-/// LEFT + jump + shift: an arrow and both modifiers with alias codes.
 const HELD: u8 = 0x01 | 0x10 | 0x20;
 
 const SPLICE: u32 = 2200;
@@ -36,8 +27,6 @@ fn convert_and_replay(client: &mut TasSharedMemoryClient) -> Result<String, Stri
     let memory = GameMemory::attach().ok_or("cannot read the game's memory")?;
     client.state_mut().playback_speed = CATCHUP_SPEED;
     client.state_mut().cont_resume_speed = 1.0;
-    // Hold the keys through the restart and catch-up (PLAY blocks them) and
-    // into the REC, then steer and release.
     let keys = thread::spawn(|| {
         let steps =
             patterns::build_from_explicit(&[(HELD, 700), (0x00, 30), (0x02, 40), (0x00, 60)]);
@@ -85,7 +74,6 @@ fn convert_and_replay(client: &mut TasSharedMemoryClient) -> Result<String, Stri
     }
     let rec: Vec<[f32; 3]> = client.state().rec_coords[..count as usize].to_vec();
 
-    // Replay the new take, whole, under the held model.
     client.state_mut().playback_speed = 8.0;
     let (rec_gate, play_gate) = harness::restart_play_aligned_inprocess(client)
         .ok_or("aligned PLAY of the new take failed")?;

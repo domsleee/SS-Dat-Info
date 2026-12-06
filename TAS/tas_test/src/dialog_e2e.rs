@@ -1,25 +1,3 @@
-//! End-to-end check of game-clock pacing around the save-replay dialog and the
-//! main menu, driven the way a user hits them: real finishes, a physical Pico
-//! keypress on the dialog, and the actual main menu afterwards. Idling at the
-//! dialog must not cause a fast-forward burst when it is dismissed, and the
-//! menu video must run at a normal rate.
-//!
-//! One continuous session, driven with real input:
-//!
-//!   PRECHECK — unfinished-race quit confirmation hides the underlying menu,
-//!              refuses stale commands, and restores navigation after No.
-//!
-//!   PHASE A — aligned PLAY of a finishing recording, fast-forwarded to just
-//!             before the finish and crossing it at 1x; idle at the save
-//!             dialog, decline with physical RIGHT + Enter. No tick burst allowed.
-//!   PHASE B — the TAS user's actual flow: CONT near the finish, the splice
-//!             flips to REC, the run crosses the line RECORDING, the dialog
-//!             appears in REC mode. Idle, physical RIGHT + Enter, no burst.
-//!   PHASE C — quit to the REAL main menu (pause-menu recipe) and measure
-//!             what the user sees: cont_suppress_input must read 0 (a stale
-//!             flag here kills the keyboard), and the menu VIDEO must move at
-//!             a plausible rate (video-rate's screen sampler).
-
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,30 +9,16 @@ use crate::replay;
 use crate::video_rate;
 
 const RECORDING: &str = "FE-decent-done.tasrec";
-/// Splice close to the finish (race ends ~tick 6800) so the post-splice REC
-/// coasts across the line with no live input, like a user redoing the ending.
 const CONT_SPLICE_FRAME: u32 = 6700;
-/// Phase A plays at 64x up to here, then rides the last ~4 s to the finish at
-/// 1x: the dialog is reached at native speed, as a user would reach it.
 const FINISH_APPROACH_FRAME: u32 = 6400;
 const DIALOG_IDLE_SECS: u64 = 12;
-/// Native is 100 ticks/sec; each 100ms window reads ~10-11. A backlog burst is
-/// an order of magnitude out, so a generous ceiling still separates them.
 const MAX_TICKS_PER_SEC: f64 = 140.0;
 
-/// The game asks to save only when a finish makes the Forest Easy high-times
-/// table, which a well-used table never lets the ~48 s fixture do. The test
-/// runs against a short, slow table instead and puts the player's back after.
 const HIGH_TIMES: &str = r"Saved_Data\Forest_Tracks_Easy_high_times.txt";
 const HIGH_TIMES_BACKUP: &str = r"Saved_Data\Forest_Tracks_Easy_high_times.txt.tas-test-backup";
 const SLOW_HIGH_TIMES: &str =
     "{\r\n\t\"penguy\",40.0,80.0,120.0,\"Cloudy\",\"1999/10/17\",1 \r\n}\r\n";
 
-/// Swaps in `SLOW_HIGH_TIMES` with the game closed (the game reads the table at
-/// launch and rewrites it at a finish) and restores the player's table, again
-/// with the game closed, when dropped, then relaunches it. The backup stays on disk until then: a
-/// run that dies without dropping this (a harness `process::exit`) leaves it,
-/// and the next run restores it before anything else.
 struct TestHighTimes {
     table: std::path::PathBuf,
     backup: std::path::PathBuf,
@@ -99,12 +63,10 @@ impl Drop for TestHighTimes {
     fn drop(&mut self) {
         harness::kill_game();
         if !self.backup.exists() {
-            // There was no table before the test: remove the test's.
             let _ = std::fs::remove_file(&self.table);
         } else if let Err(error) = self.restore() {
             eprintln!("ERROR: {error}; your table is still in the backup file");
         }
-        // Leave a running game, as every other stage does.
         harness::ensure_game_running();
     }
 }
@@ -145,12 +107,9 @@ fn unfinished_quit_modal(client: &mut tas_shared::TasSharedMemoryClient) -> bool
         tas_shared::TAS_MENU_CMD_RIGHT,
         tas_shared::TAS_MENU_CMD_TRIGGER,
     ] {
-        // A previously read target must not act through the modal, even if
-        // its expected underlying screen still matches.
         protected &= command(client, kind, "ID_IN_GAME_QUIT_GAME")
             == Some(tas_shared::TAS_MENU_RESULT_NO_MENU);
     }
-    // This confirmation has the same physical Yes/No controls as the finish prompt.
     if !harness::dismiss_finish_prompt() {
         return false;
     }
@@ -166,8 +125,6 @@ fn idle_profile_passes(idle_ticks: u32, resumed_ticks: u32, peak_rate: f64) -> b
     idle_ticks <= 1 && resumed_ticks > 0 && (0.0..=MAX_TICKS_PER_SEC).contains(&peak_rate)
 }
 
-/// Wait until the engine freezes at the post-race dialog: frame_count stops
-/// advancing for >2s. Returns false on the deadline.
 fn wait_engine_frozen(client: &tas_shared::TasSharedMemoryClient, deadline_secs: u64) -> bool {
     let deadline = Instant::now() + Duration::from_secs(deadline_secs);
     let mut last_fc = client.state().frame_count;
@@ -202,8 +159,6 @@ fn wait_engine_frozen(client: &tas_shared::TasSharedMemoryClient, deadline_secs:
             } else {
                 state.playback_pos
             };
-            // A stalled restart or an early pause is not the finishing dialog.
-            // This fixture crosses the line after the near-finish splice.
             let clock = race_clock(state);
             if progress > CONT_SPLICE_FRAME && clock.is_some_and(|c| c.started && c.seconds > 0.0) {
                 return true;
@@ -224,8 +179,6 @@ fn wait_engine_frozen(client: &tas_shared::TasSharedMemoryClient, deadline_secs:
     }
 }
 
-/// Idle at the dialog, physically select No and confirm, profile the tick rate.
-/// Returns (max_ticks_per_sec, ok).
 fn idle_dismiss_profile(client: &tas_shared::TasSharedMemoryClient, label: &str) -> (f64, bool) {
     println!(
         "  [{}] idling {}s at the dialog (untouched)...",
@@ -239,8 +192,6 @@ fn idle_dismiss_profile(client: &tas_shared::TasSharedMemoryClient, label: &str)
         label, idled
     );
 
-    // Escape does not confirm the "Save attack player?" prompt. Selecting
-    // No avoids writing a ghost; Enter remains physical HID, not PostMessage.
     if !harness::dismiss_finish_prompt() {
         eprintln!("FAIL: {label}: physical dialog dismissal failed");
         return (f64::INFINITY, false);
@@ -277,8 +228,6 @@ fn idle_dismiss_profile(client: &tas_shared::TasSharedMemoryClient, label: &str)
 }
 
 pub fn run() -> bool {
-    // Enter uses a reserved firmware command; an older firmware must never
-    // interpret it as a combination of game keys.
     harness::stop_competing_tas_ui_writer();
     if let Err(error) = crate::pico::discover(true) {
         eprintln!("ERROR: Finish-dialog firmware preflight: {error}");
@@ -361,10 +310,8 @@ pub fn run() -> bool {
     );
     harness::stop(&mut client);
     thread::sleep(Duration::from_millis(300));
-    // Phase A's run is done; reload so recorded_count/input are pristine
-    // (a splice truncates them).
     replay::write_to_shared(&mut client, &loaded);
-    client.state_mut().cont_resume_speed = 1.0; // ride the ending at 1x, like a user
+    client.state_mut().cont_resume_speed = 1.0;
     client.state_mut().playback_speed = 64.0;
     if harness::restart_continue_and_splice_inprocess(&mut client, CONT_SPLICE_FRAME, 30).is_none()
     {
@@ -397,10 +344,6 @@ pub fn run() -> bool {
     let (_rate_b, pass_b_burst) = idle_dismiss_profile(&client, "B/REC");
 
     println!("--- PHASE C: quit to the main menu, measure what the user sees ---");
-    // Entering the pause menu needs a physical key; every step after goes
-    // through the menu protocol — read the document, activate by published
-    // id, wait for the ack, verify the destination page. No blind cursor
-    // counting: a wrong screen fails here instead of silently measuring it.
     if !harness::send_escape() {
         eprintln!("ERROR: opening the pause menu failed; Phase C would measure the wrong screen");
         return false;
@@ -415,8 +358,6 @@ pub fn run() -> bool {
         return false;
     }
     println!("  pause menu -> ID_ARCADE_MENU");
-    // Finish-menu Return To Menu goes directly to Arcade. Its back button
-    // has no label, so select the published id rather than inventing a Yes.
     match crate::menu::activate_and_wait(
         &mut client,
         "ID_BACK",
@@ -430,12 +371,9 @@ pub fn run() -> bool {
         }
     }
 
-    // The user-visible thing itself: the menu video's on-screen motion.
     println!("  menu video (screen sampler):");
     let pass_c_video = video_rate::run(Some(6), None);
 
-    // A CONT that completed normally never leaves the suppress flag set, and
-    // a stale one is retired at the menu; a set flag here = dead keyboard.
     let suppress = client.state().cont_suppress_input;
     let pass_c_flag = suppress == 0;
     println!(
@@ -448,7 +386,7 @@ pub fn run() -> bool {
         }
     );
 
-    harness::stop(&mut client); // retire the frozen-armed REC left by the quit
+    harness::stop(&mut client);
 
     println!();
     println!(

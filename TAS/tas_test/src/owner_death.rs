@@ -1,10 +1,3 @@
-//! Controller ownership against real processes (DESIGN.md "Controller
-//! ownership"). A child tas_test owns a replay cycle and is killed at a chosen
-//! point: the DLL must stop the TAS, release the keys and lift the live-input
-//! block on its own. A reader's death must change nothing, a second controller
-//! is refused while the owner lives, and a living owner's block never times
-//! out.
-
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -17,7 +10,6 @@ use crate::command_edges::FIXTURE;
 use crate::gamemem::GameMemory;
 use crate::harness;
 
-/// Where the child stops stepping and waits to be killed.
 const KILL_POINTS: [&str; 3] = ["restart", "countdown", "replay"];
 const LOG_LINE: &str = "exited: stopped the TAS";
 
@@ -90,7 +82,6 @@ fn killed_owner_stops_the_tas(
         }
         thread::sleep(Duration::from_millis(5));
     }
-    // Nothing the dead controller queued may land afterwards.
     thread::sleep(Duration::from_millis(1000));
     let st = client.state();
     if st.mode != TasMode::Off as u32 || st.cont_suppress_input != 0 {
@@ -150,7 +141,6 @@ fn second_controller_is_refused_while_the_owner_lives(
             ))
         }
     }
-    // Once the owner is gone, this process may own.
     wait_for(
         || client.state().owner_pid == 0,
         "the dead owner to be dropped",
@@ -194,8 +184,6 @@ fn living_owner_keeps_its_block(client: &mut TasSharedMemoryClient) -> Result<()
     Ok(())
 }
 
-/// Step until the ownership request is answered: refused (Aborted) or owned
-/// and past it (InProgress with this process as the owner).
 fn step_until_decided(
     c: &mut TransportController,
     client: &mut TasSharedMemoryClient,
@@ -268,8 +256,6 @@ fn kill(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// The child: drive (or just map) until `point`, say READY, then wait to be
-/// killed.
 pub fn child(point: &str) -> bool {
     let mut client = match TasSharedMemoryClient::open() {
         Ok(c) => c,
@@ -333,8 +319,6 @@ fn drive_to(client: &mut TasSharedMemoryClient, point: &str) -> bool {
             "countdown" => {
                 st.mode == TasMode::Play as u32 && st.playback_pos > 0 && st.gate_index == 0
             }
-            // Past the gate, on a tick that holds keys, so the kill leaves
-            // something to release.
             "replay" => {
                 let rec_gate =
                     tas_shared::align::detect_first_moving(&st.rec_coords[..], st.recorded_count)
@@ -350,7 +334,6 @@ fn drive_to(client: &mut TasSharedMemoryClient, point: &str) -> bool {
             }
         };
         if reached {
-            // Never released: the parent kills this process.
             return true;
         }
         if Instant::now() > deadline {

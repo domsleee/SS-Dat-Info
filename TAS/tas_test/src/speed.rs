@@ -1,27 +1,14 @@
-//! Playback speed verification: variable-speed playback (tick cave) scales the
-//! tick rate proportionally, measured as ticks recorded over a fixed wall
-//! clock at 0.25x, 1x and 2x.
-//!
-//! Pass criteria:
-//!   - 0.25x tick count is 15-35% of baseline (1x)
-//!   - 2.0x tick count is 165-235% of baseline (1x)
-//!   - Speed resets to 1.0x after test
-
 use crate::harness;
 use std::thread;
 use std::time::Duration;
 
-/// Duration for each speed measurement (seconds).
 const MEASURE_SECS: u64 = 3;
 
-/// Tolerance bands (ratio of measured ticks to baseline ticks), wider than
-/// theoretical because of tick accumulator rounding and frame timing jitter.
 const SLOW_MIN: f64 = 0.15;
 const SLOW_MAX: f64 = 0.35;
 const FAST_MIN: f64 = 1.65;
 const FAST_MAX: f64 = 2.35;
 
-/// Measure tick count at a given playback_speed over MEASURE_SECS of recording.
 fn measure_ticks_at_speed(client: &mut tas_shared::TasSharedMemoryClient, speed: f32) -> u32 {
     client.state_mut().playback_speed = speed;
     println!("  Set playback_speed = {}", speed);

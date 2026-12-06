@@ -7,9 +7,7 @@ use crate::recording::{HistoryEntry, HistoryEntryKind, RecordingHistory};
 pub enum HistoryAction {
     Restore(usize),
     ClearSelection,
-    /// Toggle the pin on the entry with this stable id, to `pinned`.
     SetPin(u64, bool),
-    /// Set the user-given name of the entry (blank clears it).
     Rename(u64, String),
 }
 
@@ -20,7 +18,6 @@ pub fn show(
     game_in_game: bool,
 ) -> Vec<HistoryAction> {
     let mut actions = Vec::new();
-    // Rows are clickable, not text — don't show the I-beam / allow text drag.
     ui.style_mut().interaction.selectable_labels = false;
 
     if history.is_empty() {
@@ -35,20 +32,10 @@ pub fn show(
     let today = Local::now().date_naive();
     let yesterday = today.pred_opt();
 
-    // History is scoped to the last-known level (sticky across menu visits),
-    // since restoring another track's snapshot is never useful. Before any
-    // level is seen everything shows. Untagged entries (no level stamp, or an
-    // unclassifiable shared spawn) always show so they are never hidden.
     let level_filter = history.live_level().map(str::to_owned);
     let resolving = history.level_is_resolving();
     let level_label: Option<(String, &str)> = if resolving {
         Some(if in_menu {
-            // Quit-to-menu unresolves the level, but the scan is suppressed at
-            // menus, so nothing will resolve it: say where the game is instead
-            // of "resolving…". Same split as the status chip: with the in-game
-            // flag set, the pause menu, a post-race dialog and the main menu
-            // after a level all look identical (the engine keeps the level
-            // resident). Only a fresh boot (flag 0) is provably the menu.
             if game_in_game {
                 (
                     "Level: Menu / Paused".into(),
@@ -66,8 +53,6 @@ pub fn show(
                 )
             }
         } else {
-            // Between a level change and the scan publishing the new track the
-            // level is unknown; say so rather than show the previous track.
             (
                 "Level: resolving…".into(),
                 "The level changed and the track hasn't been identified yet \
@@ -78,15 +63,8 @@ pub fn show(
             )
         })
     } else if let Some(code) = level_filter.as_deref() {
-        // Mention untagged entries only when some exist, so a fully tagged
-        // history does not read as an approximate filter.
         let any_untagged = history.entries().iter().any(|e| e.level.is_none());
-        // Race tracks read naturally as their codes (FE, VH), but "PE" is
-        // cryptic, so name the practice run. Entries and files keep "PE".
         let code = if code == "PE" { "Practice" } else { code };
-        // The sticky level survives freezes (pause / post-race dialogs / the
-        // menu) so the rows stay usable there — but say the engine is not
-        // actually running this level right now.
         let pause_suffix = if in_menu { " · paused" } else { "" };
         Some(if any_untagged {
             (
@@ -114,8 +92,6 @@ pub fn show(
         .on_hover_text(hover);
     }
 
-    // Inline-rename state (which entry is being edited + its text buffer),
-    // persisted in egui memory across frames.
     let rename_key = egui::Id::new("history_rename_state");
     let mut edit: Option<(u64, String)> = ui.data_mut(|d| d.get_temp(rename_key));
 
@@ -123,35 +99,22 @@ pub fn show(
         .id_salt("history_runs")
         .animated(false)
         .auto_shrink([false, false])
-        // Wheel/scrollbar only: egui's drag-to-scroll would fire on a
-        // press-and-hold of a row or the pin.
         .drag_to_scroll(false)
         .show(ui, |ui| {
-            // Only the view is sorted (by `created_at`, newest first); the
-            // model stays in push order so `current_index` and undo/redo are
-            // unaffected. Each row carries its vec index so Restore(idx)
-            // still targets the right entry.
             let entries = history.entries();
             let mut visible: Vec<(usize, &HistoryEntry)> = entries
                 .iter()
                 .enumerate()
                 .filter(|(_, e)| {
-                    // While resolving, the track is unknown, so hide every row:
-                    // a visible row is restorable and could overwrite the live
-                    // buffer with another track's recording.
                     if resolving {
                         return false;
                     }
                     match (&level_filter, &e.level) {
                         (Some(want), Some(have)) => want == have,
-                        // No filter active, or an untagged entry: always visible.
                         _ => true,
                     }
                 })
                 .collect();
-            // The cap can keep len() unchanged when a new take replaces an
-            // old one. Follow new stable IDs, not the count or selection, so
-            // fresh runs are visible without disturbing ordinary browsing.
             let newest = visible.iter().map(|(_, e)| e.entry_id).max();
             let seen_key = ui.id().with("newest_history_entry");
             let previous: Option<u64> = ui.data(|d| d.get_temp(seen_key));
@@ -160,8 +123,6 @@ pub fn show(
                 ui.data_mut(|d| d.insert_temp(seen_key, id));
             }
             visible.sort_by(|(a_idx, a), (b_idx, b)| {
-                // Newest day first; PINNED float to the top within their day;
-                // then newest-first, with push recency as the final tiebreak.
                 b.created_at
                     .date_naive()
                     .cmp(&a.created_at.date_naive())
@@ -171,9 +132,6 @@ pub fn show(
             });
 
             let mut last_date: Option<NaiveDate> = None;
-            // The header of the day being rendered. A reveal scrolls to the
-            // span from this header down to the new row, so the day label and
-            // the pinned rows above the newest take stay in view.
             let mut day_header: Option<egui::Rect> = None;
             for (idx, entry) in visible {
                 let entry_date = entry.created_at.date_naive();
@@ -193,7 +151,6 @@ pub fn show(
                 );
                 if reveal == Some(entry.entry_id) {
                     let span = day_header.map_or(row.rect, |header| header.union(row.rect));
-                    // A day with more pinned rows than fit: the new row wins.
                     let target = if span.height() > ui.clip_rect().height() {
                         row.rect
                     } else {
@@ -204,9 +161,6 @@ pub fn show(
                 }
             }
 
-            // Clicking the empty space below the last row clears the
-            // selection. At least 40 px is reserved so the target exists even
-            // when the rows fill the panel.
             let remaining = ui.available_height().max(40.0);
             let (rect, response) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), remaining),
@@ -218,7 +172,6 @@ pub fn show(
             }
         });
 
-    // F2 renames the currently-selected entry (Windows convention).
     if edit.is_none() && ui.input(|i| i.key_pressed(egui::Key::F2)) {
         if let Some(e) = current.and_then(|i| history.entries().get(i)) {
             edit = Some((e.entry_id, e.custom_name.clone().unwrap_or_default()));
@@ -226,7 +179,6 @@ pub fn show(
         }
     }
 
-    // Persist (or clear) the inline-rename state for next frame.
     ui.data_mut(|d| match &edit {
         Some(e) => d.insert_temp(rename_key, e.clone()),
         None => d.remove::<(u64, String)>(rename_key),
@@ -235,8 +187,6 @@ pub fn show(
     actions
 }
 
-/// Returns the header's full extent (leading space included) so a reveal can
-/// scroll it into view together with the first row beneath it.
 fn render_day_header(
     ui: &mut egui::Ui,
     date: NaiveDate,
@@ -276,8 +226,6 @@ fn render_row(
     let restorable = entry.can_restore();
     let time_str = entry.created_at.format("%H:%M").to_string();
 
-    // Markers (save/load) are dimmed or blue and italic; snapshot rows use the
-    // default text color so they stand out.
     let row_color = if parts.is_marker {
         match entry.kind {
             HistoryEntryKind::SaveMarker => egui::Color32::from_rgb(120, 170, 220),
@@ -287,8 +235,6 @@ fn render_row(
         ui.visuals().text_color()
     };
 
-    // Current-row background spans the whole row (star + body). Pinned rows get
-    // a subtle gold tint so they read as "kept" even when not selected.
     let mut frame = egui::Frame::none().inner_margin(egui::Margin::symmetric(2.0, 1.0));
     if is_current {
         frame = frame.fill(egui::Color32::from_rgba_unmultiplied(192, 132, 252, 38));
@@ -301,9 +247,6 @@ fn render_row(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
 
-                // Pin star: its own column and hit box, separate from the
-                // restore area so it can never trigger a restore. A real Label
-                // is the base so the glyph is drawn in every press state.
                 let (glyph, base_color) = if entry.pinned {
                     ("★", egui::Color32::from_rgb(232, 184, 75))
                 } else {
@@ -314,8 +257,6 @@ fn render_row(
                     egui::Label::new(egui::RichText::new(glyph).size(16.0).color(base_color))
                         .sense(egui::Sense::click()),
                 );
-                // Additive hover/press overlay. Uses contains_pointer because
-                // egui's hovered() goes false while the button is held.
                 let over = star.contains_pointer();
                 let down = star.is_pointer_button_down_on();
                 if over || down {
@@ -353,8 +294,6 @@ fn render_row(
                     actions.push(HistoryAction::SetPin(entry.entry_id, !entry.pinned));
                 }
 
-                // Body: time on the right, then ▶ and name/duration, or the
-                // rename box while this row is being edited.
                 let editing = edit.as_ref().is_some_and(|(id, _)| *id == entry.entry_id);
                 let body = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !editing {
@@ -364,10 +303,6 @@ fn render_row(
                                 .color(egui::Color32::from_gray(120))
                                 .monospace(),
                         );
-                        // Recorded under a different renderer / x87 precision
-                        // (24-bit DirectX vs 53-bit OpenGL), or as another
-                        // character / stance, than the game runs now: the
-                        // physics differ, so the take will not line up.
                         let physics = entry.physics.as_deref().zip(live_physics);
                         let physics =
                             physics
@@ -398,12 +333,6 @@ fn render_row(
                             )
                             .on_hover_text(hover);
                         }
-                        // Untagged entries show on every track, so mark them or
-                        // they look like a broken filter. Dim so it does not
-                        // compete with the run time. A word, not a symbol:
-                        // egui's bundled fonts lack most marker glyphs. The
-                        // layout is right-to-left, so this lands left of the
-                        // timestamp.
                         if entry.level.is_none() {
                             ui.label(
                                 egui::RichText::new("untagged")
@@ -418,10 +347,6 @@ fn render_row(
                         }
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        // A recovered entry (auto-pinned after a crash) renders
-                        // like any other, led by ⟲ instead of ▶. It is detected
-                        // by the "⟲" name or the "Recovered · …" name that
-                        // older histories carry.
                         let recovered = entry
                             .custom_name
                             .as_deref()
@@ -431,8 +356,6 @@ fn render_row(
                                 .color(kind_color(entry.kind))
                                 .size(13.0),
                         );
-                        // Finished run: the flag stays whatever the entry is
-                        // renamed to (the status chip shows the same glyph).
                         if let Some(cs) = entry.finish_time_cs {
                             let source = if entry.finish_time_exact {
                                 "the HUD timer"
@@ -464,7 +387,6 @@ fn render_row(
                                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
                                 (te.lost_focus(), esc, buf.clone())
                             };
-                            // Enter or click-away commits; Esc cancels.
                             if esc {
                                 *edit = None;
                             } else if done {
@@ -474,8 +396,6 @@ fn render_row(
                         } else if let Some(name) =
                             entry.custom_name.as_deref().filter(|_| !recovered)
                         {
-                            // User-typed name, then the total. Gold is reserved
-                            // for pin status.
                             ui.label(egui::RichText::new(name).size(13.0).strong());
                             if !parts.total.is_empty() {
                                 ui.label(
@@ -515,8 +435,6 @@ fn render_row(
                         .on_hover_text("Click to restore · right-click or F2 to rename");
                     crate::probe::tag_with(&r, || format!("history.row.{}", entry.entry_id));
                     let clicked = r.clicked();
-                    // Right-click context menu — the discoverable rename path
-                    // (double-click stays "restore/open", per convention).
                     r.context_menu(|ui| {
                         if restorable && ui.button("▶  Restore").clicked() {
                             actions.push(HistoryAction::Restore(idx));
@@ -560,26 +478,15 @@ fn kind_color(kind: HistoryEntryKind) -> egui::Color32 {
 }
 
 struct Parts {
-    /// Duration like `1:08.24`. Empty for markers.
     total: String,
-    /// Context text: `from 0:52.00`, `Saved file`, `Loaded file`. Empty for
-    /// plain REC entries.
     context: String,
     is_marker: bool,
 }
 
-/// Build display parts for a history entry from its structured metadata.
-///
-/// In-game time is `tick - clock_start` (where the race clock reads zero)
-/// converted to clock format via `format_recording_duration`. Entries from
-/// before `clock_start` count from `first_moving`; with neither we fall
-/// back to raw `tick / 100`, which is recording-elapsed (not in-game) time.
 fn parse_entry(entry: &HistoryEntry) -> Parts {
     match entry.kind {
         HistoryEntryKind::SaveMarker => Parts {
             total: String::new(),
-            // No arrow glyph: `→` renders as a hollow square in egui's
-            // default font.
             context: entry
                 .label
                 .strip_prefix("Save: ")
@@ -609,8 +516,6 @@ fn finished_parts(cs: u32, exact: bool) -> Parts {
 }
 
 fn parse_snapshot(entry: &HistoryEntry) -> Parts {
-    // A timeline edit is pushed with no session span (end_tick 0) and names
-    // its action in the label, e.g. "Deleted D 1235-1307t".
     if entry.end_tick == 0 && !entry.label.is_empty() {
         return Parts {
             total: String::new(),
@@ -618,12 +523,8 @@ fn parse_snapshot(entry: &HistoryEntry) -> Parts {
             is_marker: false,
         };
     }
-    // Negative before the clock starts, e.g. a CONT point on the way to the
-    // start line.
     let clock_start = entry.clock_start.or(entry.first_moving).unwrap_or(0);
     let total = format_game_time(entry.end_tick, clock_start);
-    // A finished run has one authoritative visible time. Do not also render
-    // its recording duration or continuation origin beside it.
     if let Some(cs) = entry.finish_time_cs {
         return finished_parts(cs, entry.finish_time_exact);
     }
@@ -703,13 +604,8 @@ mod tests {
 
     #[test]
     fn reveal_from_the_top_keeps_the_day_header_in_view() {
-        // The live sequence: a fresh UI shows the list from the top, a take
-        // ends, the new row is revealed. The "Today" header above it must not
-        // be scrolled out by the reveal.
         let ctx = egui::Context::default();
         let (mut history, snapshot) = full_history();
-        // A pinned take floats above the newest row within its day, so the
-        // revealed row is NOT the first under the header.
         let pinned = history.entries()[0].entry_id;
         history.set_pinned(pinned, true);
         for _ in 0..3 {
@@ -750,8 +646,6 @@ mod tests {
         assert!(estimated.context.is_empty());
     }
 
-    /// Times count from the race clock's zero (the start-line crossing on
-    /// the entry's track), not from first movement.
     #[test]
     fn times_count_from_the_start_line() {
         let mut state = tas_shared::zeroed_boxed();
@@ -778,7 +672,6 @@ mod tests {
         assert_eq!(format_game_time(1147, 1147), "0:00.00");
     }
 
-    /// A timeline edit shows what it did, not a zero duration.
     #[test]
     fn an_edit_entry_shows_its_action() {
         let mut state = tas_shared::zeroed_boxed();

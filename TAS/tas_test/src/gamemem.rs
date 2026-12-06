@@ -1,16 +1,3 @@
-//! Read-only view of the game's own memory, for tests that must check what the
-//! game sees rather than what the DLL reports about itself.
-//!
-//! Two per-key byte arrays, both indexed by game key code:
-//! - the key buffer the DLL writes: `[[[Supreme_Game.dll+0x1D5450]+0x530]+0x30]`
-//!   (`TAS_Helper/src/game_addresses.hpp`). Supreme_Game.dll is always
-//!   relocated, so its base is looked up per process.
-//! - the held state steering reads: the EXE's `TC_Kbd_Impl` (the keyboard
-//!   observer BB3B10 notifies, vtable 0x46D8E8) at `[[[EXE+0x889C4]+0x14]+0x1AC]`,
-//!   array pointer at +0x38. Its `Update` (0x40F7A0) applies queued BB3B10
-//!   events once per tick; `Reset` zeroes it at every race (re)start. Queued
-//!   event count at +0x7C.
-
 use crate::win32;
 
 const ROOT_PTR_RVA: usize = 0x1D5450;
@@ -21,8 +8,6 @@ const OBSERVER_HELD_PTR_OFFSET: usize = 0x38;
 const KEYBOARD_OBJ_OFFSET: usize = 0x530;
 const DI_BUFFER_PTR_OFFSET: usize = 0x30;
 
-/// Game key codes of the six TAS keys, with the input bit each belongs to.
-/// Gameplay ORs three codes for jump (CTRL, LCTRL, RCTRL) and for shift.
 pub const TAS_KEYS: [(&str, u32, u8); 10] = [
     ("LEFT", 0x3A, 0x01),
     ("RIGHT", 0x3B, 0x02),
@@ -43,8 +28,6 @@ pub struct GameMemory {
 }
 
 impl GameMemory {
-    /// Attach to the running game (found by its window). `None` when the game
-    /// is not running or Supreme_Game.dll is not loaded yet.
     pub fn attach() -> Option<GameMemory> {
         let hwnd = win32::find_game_window()?;
         let mut pid = 0u32;
@@ -94,7 +77,6 @@ impl GameMemory {
         Some(modules)
     }
 
-    /// The executable is the first module listed.
     fn main_module_base(&self) -> Option<usize> {
         self.modules()?.first().map(|&m| m as usize)
     }
@@ -141,9 +123,6 @@ impl GameMemory {
         }
     }
 
-    /// Follow a pointer chain resolved fresh (an F5 restart can rebuild the
-    /// objects on it): from `base`, read the pointer at each offset in turn.
-    /// The error names the link that failed.
     fn chain(&self, base: usize, links: &[(usize, &str)]) -> Result<usize, String> {
         links.iter().try_fold(base, |pointer, &(offset, what)| {
             let address = pointer + offset;
@@ -155,7 +134,6 @@ impl GameMemory {
         })
     }
 
-    /// Address of the game's 256-byte key buffer.
     fn key_buffer(&self) -> Result<usize, String> {
         self.chain(
             self.sg_base,
@@ -168,7 +146,6 @@ impl GameMemory {
         .map_err(|e| format!("{e} (Supreme_Game.dll at {:#x})", self.sg_base))
     }
 
-    /// The keyboard observer's held-state array.
     fn observer_held(&self) -> Result<usize, String> {
         self.chain(
             self.exe_base,
@@ -192,15 +169,10 @@ impl GameMemory {
             .fold(0u8, |mask, (_, _, bit)| mask | bit))
     }
 
-    /// The TAS input mask the game's key buffer currently holds (bits as in
-    /// `input_log`): a bit is set when any of its key codes reads pressed.
     pub fn held_tas_mask(&self) -> Result<u8, String> {
         self.mask_of(self.key_buffer()?, "key buffer")
     }
 
-    /// Ticks since the rider's last reset: the Player's countdown float
-    /// (`[[player+0x154]+0]`, +0.01 per Player::Cycle from 0 at reset; the rider
-    /// is released on the tick it passes 3.0).
     pub fn countdown_ticks(&self, player: u32) -> Result<u32, String> {
         let countdown = self.read_u32(player as usize + 0x154)?;
         if countdown == 0 {
@@ -210,14 +182,11 @@ impl GameMemory {
         Ok((t * 100.0).round() as u32)
     }
 
-    /// The TAS input mask the keyboard observer holds: what steering reads.
     pub fn observer_tas_mask(&self) -> Result<u8, String> {
         self.mask_of(self.observer_held()?, "observer held array")
     }
 }
 
-/// Freezes every game thread until dropped: a hitch on demand. Dropping it
-/// resumes the game, so a failing test cannot leave the game frozen.
 pub struct Frozen<'a>(&'a GameMemory);
 
 impl GameMemory {

@@ -1,11 +1,7 @@
-//! Restore, undo and load while a take is running: each stops it first and
-//! overwrites the buffer only once the DLL has acknowledged the STOP.
-
 use super::editing::delete_the_left_block;
 use super::*;
 use crate::recording::RecordingFile;
 
-/// Click PLAY and run until the replay is well under way.
 fn start_play(h: &mut Harness) {
     h.click("transport.play");
     h.run_until("PLAY replays", 500, |h| {
@@ -13,9 +9,6 @@ fn start_play(h: &mut Harness) {
     });
 }
 
-/// A history restore during PLAY waits for the (late) STOP before it
-/// overwrites the take; a STOP later than the wait refuses the restore and
-/// leaves the buffer alone.
 #[test]
 fn a_restore_during_play_overwrites_only_after_the_stop() {
     let mut h = Harness::with_standard_take();
@@ -46,8 +39,6 @@ fn a_restore_during_play_overwrites_only_after_the_stop() {
     assert_eq!(h.input(), take);
 }
 
-/// The track can change while a restore waits for its STOP: the restore
-/// checks the entry against the track after the STOP, not before.
 #[test]
 fn a_restore_rechecks_the_track_after_its_stop() {
     let mut h = Harness::with_standard_take();
@@ -62,8 +53,6 @@ fn a_restore_rechecks_the_track_after_its_stop() {
     assert_eq!(h.input(), edited);
 }
 
-/// Ctrl+Z during REC stops it, keeps the take in history, then undoes to
-/// the take before it.
 #[test]
 fn undo_during_rec_keeps_the_take_and_restores_the_one_before() {
     let mut h = Harness::with_standard_take();
@@ -86,9 +75,6 @@ fn undo_during_rec_keeps_the_take_and_restores_the_one_before() {
     assert_eq!(snapshot.input_log[..second.len()], second[..]);
 }
 
-/// Save stamps the take's identity and edit limit into the file; loading it
-/// back during another take's PLAY (late STOP) restores them, and the PLAY
-/// it re-arms honours the edit.
 #[test]
 fn identity_and_edit_limit_survive_save_and_a_load_during_play() {
     let mut h = Harness::with_standard_take();

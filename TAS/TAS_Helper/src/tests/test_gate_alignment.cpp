@@ -1,15 +1,9 @@
-// Unit tests for the gate-relative replay alignment (gate_alignment.hpp):
-// which recorded tick a replay index reads, and the play index a CONT splice
-// fires at. Pure logic, no Windows/hook deps.
-
 #include "../gate_alignment.hpp"
 #include "check.hpp"
 
 int main() {
     std::printf("gate_alignment tests:\n");
 
-    // --- GateAlignedInputSource: recorded index for a play index -------------
-    // Recording: gate at 299, 500 ticks.
     check(GateAlignedInputSource(5, 0, 299, 500) == 5,
           "alignment_preserves_early_input_timing");
     check(GateAlignedInputSource(290, 0, 299, 500) == 290,
@@ -27,16 +21,10 @@ int main() {
     check(GateAlignedInputSource(32, 0, 40, 500) == 40,
           "short_countdown_holds_gate_mask_in_hold");
 
-    // --- GateAlignedSplicePos: play index of a CONT splice --------------------
-    // A splice at rec 500 is 201 ticks past the recording's gate (299); the
-    // replay reaches that state 201 ticks past ITS gate.
     check(GateAlignedSplicePos(500, 301, 299) == 502, "splice_follows_a_late_live_gate");
     check(GateAlignedSplicePos(500, 297, 299) == 498, "splice_follows_an_early_live_gate");
     check(GateAlignedSplicePos(500, 299, 299) == 500, "splice_unchanged_when_the_gates_coincide");
     check(GateAlignedSplicePos(300, 301, 299) == 302, "one_tick_past_the_gate_is_aligned");
-    // Before the live gate, a splice past the recording's gate is pending.
-    // With no recorded gate, or a splice at/inside the countdown, it is the
-    // plain arm-relative frame.
     check(GateAlignedSplicePos(500, 0, 299) == GATE_ALIGN_SPLICE_PENDING,
           "splice_past_the_gate_waits_for_the_live_gate");
     check(GateAlignedSplicePos(300, 0, 299) == GATE_ALIGN_SPLICE_PENDING,
@@ -61,17 +49,12 @@ int main() {
     check(ContinueSpliceTickLimit(305, GATE_ALIGN_SPLICE_PENDING, false, 299) == 1,
           "pending_splice_keeps_stepping_past_a_late_gate");
 
-    // --- PredictedGate: the gate from the rider's countdown -----------------
-    // Armed 4 ticks after the reset (no ghosts) or 15 (ghosts): the gate is the
-    // release tick, 302 ticks after the reset.
     check(PredictedGate(0, 4) == 298, "countdown_gate_without_ghosts");
     check(PredictedGate(0, 15) == 287, "countdown_gate_with_ghosts");
     check(PredictedGate(10, 4) == 308, "countdown_gate_counts_from_the_read_tick");
     check(PredictedGate(0, 301) == 1, "countdown_gate_on_the_next_tick");
     check(PredictedGate(0, 302) == 0, "released_rider_has_no_prediction");
     check(PredictedGate(0, 5000) == 0, "late_arm_has_no_prediction");
-    // With the gate known from tick 0 there is no hold window: early ticks map
-    // straight onto the recording (before it started = no input).
     check(GateAlignedInputSource(0, 298, 299, 500) == 1, "predicted_gate_maps_countdown_ticks");
     check(GateAlignedInputSource(0, 300, 299, 500) == GATE_ALIGN_INVALID_SOURCE,
           "predicted_gate_before_recording_start_is_no_input");

@@ -1,4 +1,3 @@
-"""Fault-injection tests of the production controller; no board or HID writes."""
 import importlib.util
 from pathlib import Path
 import unittest

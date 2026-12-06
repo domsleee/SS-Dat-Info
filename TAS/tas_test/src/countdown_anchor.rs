@@ -1,12 +1,3 @@
-//! Is the Player's countdown a fixed anchor for the gate?
-//!
-//! The countdown float counts ticks since the rider's reset; the rider is
-//! released on the tick it passes 3.0. Each aligned PLAY here samples it
-//! alongside playback_pos: their difference is where the arm landed relative
-//! to the reset (expected to vary), and the gate's distance from the release
-//! tick must be identical on every restart for the countdown to replace the
-//! movement gate.
-
 use std::collections::HashMap;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,7 +7,6 @@ use crate::gamemem::GameMemory;
 use crate::harness;
 
 const RUNS: usize = 15;
-/// Ticks after reset on which the rider is released (t first exceeds 3.0).
 const RELEASE_TICK: i64 = 302;
 
 pub fn run() -> bool {
@@ -35,8 +25,6 @@ fn measure(client: &mut tas_shared::TasSharedMemoryClient) -> Result<String, Str
         harness::load_fixture(client, FIXTURE)?;
         client.state_mut().playback_speed = 1.0;
         let (_rec_gate, live_gate) = harness::restart_play_aligned_unwatched(client)?;
-        // Sample (countdown ticks - playback_pos) many times; a sample taken
-        // mid-tick can be off by one, so keep the most common value.
         let mut offsets: HashMap<i64, u32> = HashMap::new();
         let deadline = Instant::now() + Duration::from_millis(400);
         while Instant::now() < deadline {
@@ -54,7 +42,6 @@ fn measure(client: &mut tas_shared::TasSharedMemoryClient) -> Result<String, Str
             .max_by_key(|(_, n)| **n)
             .map(|(o, _)| *o)
             .ok_or("no countdown samples")?;
-        // Release tick in playback_pos space, and the gate's distance from it.
         let release_pos = RELEASE_TICK - offset;
         let gap = live_gate as i64 - release_pos;
         println!(
@@ -62,7 +49,6 @@ fn measure(client: &mut tas_shared::TasSharedMemoryClient) -> Result<String, Str
         );
         arm_offsets.push(offset);
         gate_gaps.push(gap);
-        // The DLL drops capture_ok when its countdown prediction misses the gate.
         captures_ok &= client.state().capture_ok == 1;
         harness::stop(client);
     }

@@ -1,39 +1,18 @@
-//! The `.tasrec` recording-file framing shared by the UI serializer
-//! (`tas_ui::recording::RecordingFile`) and the harness serializer
-//! (`tas_test::replay`).
-//!
-//! Layout: `[u32le meta_len][JSON metadata][input_log bytes][f32le xyz …]`.
-//! This crate owns the byte layout, every length bound, and atomic writing.
-//! Metadata *schemas* stay with the callers (the UI stamps identity; the
-//! harness preserves unknown fields raw). Whether coordinates
-//! are required is an explicit caller decision (`require_coords`), not a
-//! property of the format.
-
 use std::path::Path;
 
 use tas_shared::TAS_MAX_TICKS;
 
-/// Bytes per recorded tick: 1 input byte + 3 little-endian f32s.
 pub const BLOB_BYTES_PER_TICK: usize = 1 + 3 * 4;
-/// Upper bound on the JSON metadata header. Real headers are pure metadata
-/// (tens of KB in old files with segment lists); anything past this is treated as corrupt
-/// rather than read into memory.
 pub const MAX_TASREC_METADATA_BYTES: usize = 1024 * 1024;
 
-/// Hard upper bound on a whole file: the largest metadata header plus a
-/// full-length recording. Any file past this is rejected on `metadata()`,
-/// before a byte of it is read into memory.
 pub const MAX_TASREC_BYTES: u64 =
     (4 + MAX_TASREC_METADATA_BYTES + TAS_MAX_TICKS * BLOB_BYTES_PER_TICK) as u64;
 
-/// A decoded file: the raw JSON header plus the body for `count` ticks.
 pub struct Decoded {
     pub input_log: Vec<u8>,
-    /// All zero when the file ends after the input log (a legacy recording).
     pub rec_coords: Vec<[f32; 3]>,
 }
 
-/// Read a whole file with the size cap enforced before allocation.
 pub fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
     let reported = std::fs::metadata(path).map_err(|e| format!("{}", e))?.len();
     if reported > MAX_TASREC_BYTES {
@@ -58,8 +37,6 @@ pub fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-/// Byte length of the JSON header, bounds-checked. The caller parses
-/// `bytes[4..4 + meta_len]` with its own metadata schema.
 pub fn header_meta_len(bytes: &[u8]) -> Result<usize, String> {
     if bytes.len() < 4 {
         return Err("File too small".into());
@@ -74,10 +51,6 @@ pub fn header_meta_len(bytes: &[u8]) -> Result<usize, String> {
     Ok(meta_len)
 }
 
-/// Decode the body for `count` ticks after a `header_meta_len` header.
-/// `require_coords` is the caller's rule: the live harness replays
-/// coordinates and refuses files without them; the UI loads legacy
-/// recordings and zeroes the missing block instead.
 pub fn decode_body(
     bytes: &[u8],
     meta_len: usize,
@@ -104,8 +77,6 @@ pub fn decode_body(
     let coords_end = coords_start
         .checked_add(coords_size)
         .ok_or_else(|| "Recording coordinate length overflow".to_string())?;
-    // A file with no coordinate block decodes to all-zero coordinates, never
-    // partial ones; a partial block is rejected below.
     let mut rec_coords = vec![[0.0f32; 3]; count];
     let has_coords = bytes.len() >= coords_end;
     if !has_coords && bytes.len() != input_end {
@@ -128,8 +99,6 @@ pub fn decode_body(
     })
 }
 
-/// Frame one file: `[meta_len][meta_json][inputs][coords]`. Length mismatch
-/// is the caller's bug, reported here so both serializers share the check.
 pub fn encode(
     meta_json: &[u8],
     input_log: &[u8],
@@ -160,12 +129,6 @@ pub fn encode(
     }
     Ok(data)
 }
-/// Write bytes atomically (temp + fsync + rename): a crash leaves the old
-/// file or the new one, never a half-written recording.
-///
-/// The temp name is unique per call (process id + counter), so concurrent
-/// saves never delete each other's in-flight file. Only a temp this call
-/// created is ever removed; a leftover from a crashed save is left alone.
 pub fn save_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -175,14 +138,11 @@ pub fn save_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
         std::process::id(),
         TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    // A create_new failure means the unique temp somehow already exists:
-    // bail WITHOUT deleting — that file belongs to someone else.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&tmp)
         .map_err(|e| format!("failed to create {}: {}", tmp.display(), e))?;
-    // From here the temp is ours: every failure below removes it, and only it.
     let written = file
         .write_all(data)
         .map_err(|e| format!("failed to write {}: {}", tmp.display(), e))
@@ -190,7 +150,7 @@ pub fn save_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
             file.sync_all()
                 .map_err(|e| format!("failed to flush {}: {}", tmp.display(), e))
         });
-    drop(file); // Windows cannot rename an open file.
+    drop(file);
     let result = written.and_then(|()| {
         std::fs::rename(&tmp, path)
             .map_err(|e| format!("failed to publish recording {}: {}", path.display(), e))
@@ -205,7 +165,6 @@ pub fn save_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// A fresh, empty directory unique to this test run.
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "{tag}_{}_{}",
@@ -321,12 +280,9 @@ mod tests {
     fn pre_existing_temp_is_neither_used_nor_removed() {
         let dir = temp_dir("tas_codec_tmp");
         let path = dir.join("run.tasrec");
-        // A leftover temp with a fixed name.
         std::fs::write(path.with_extension("tasrec.tmp"), b"stale").unwrap();
         let bytes = encode(b"{\"recorded_count\":1}", &[3], &[[0.0; 3]]).unwrap();
         save_atomic(&path, &bytes).unwrap();
-        // The save went through under its own unique temp, and the stale
-        // file it never created is untouched.
         assert_eq!(
             std::fs::read(path.with_extension("tasrec.tmp")).unwrap(),
             b"stale"
@@ -344,7 +300,6 @@ mod tests {
             save_atomic(&path, &bytes).unwrap();
             assert_eq!(read_bounded(&path).unwrap(), bytes);
         }
-        // No temp files leak next to the destination.
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

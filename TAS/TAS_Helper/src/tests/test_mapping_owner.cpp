@@ -24,13 +24,11 @@ int main(int argc, char** argv) {
         MappingOwner owner;
         return owner.Acquire(argv[1]) ? 0 : 1;
     }
-    // Never touches the production mapping or its owner name.
     const auto name = "Local\\SupremeTAS.Owner.Test." + std::to_string(GetCurrentProcessId());
     MappingOwner first, second;
     if (!first.Acquire(name.c_str()) || !first.Acquire(name.c_str())) return 1;
     if (second.Acquire(name.c_str()) || ChildResult(name) != 1) return 2;
     first.Release();
-    // Child acquires and exits without explicit Release; Windows reclaims it.
     if (ChildResult(name) != 0 || !second.Acquire(name.c_str())) return 3;
     puts("mapping_owner: same-process and cross-process exclusion, release and process-exit recovery PASS");
     return 0;

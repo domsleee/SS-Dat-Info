@@ -6,17 +6,10 @@
 #include "log.hpp"
 #include <format>
 
-// The menu selection (area, difficulty, character, stance, controller) from the
-// executable's game-config object at [[Supreme.exe+0x889C4]+0x14]. Field
-// offsets are in setup_config_parse.hpp. Unlike the level path, it reads
-// "Village"/"Hard" for Village Hard.
 namespace gamesetup {
 
 using Setup = setupconfig::Values;
 
-// Returns false when the chain or any string field is unreadable. The stance
-// is UNKNOWN on a failed read, never 0 (regular). Logs each resolved/unresolved
-// transition so a broken chain shows up on the first race.
 inline bool Read(Setup* out) {
     const HMODULE exe = GetModuleHandleA(nullptr);
     auto reader = SafeCopy;
@@ -40,4 +33,4 @@ inline bool Read(Setup* out) {
     return ok;
 }
 
-}  // namespace gamesetup
+}

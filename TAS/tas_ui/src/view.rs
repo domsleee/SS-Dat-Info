@@ -1,6 +1,3 @@
-//! What the window shows and the widget state behind it. The panels draw
-//! from the units and return actions; the app dispatches them.
-
 use eframe::egui;
 use tas_shared::{TasMode, TasSharedState};
 
@@ -12,16 +9,9 @@ use crate::{editor, history_store, pico, recording, script_watch, TasApp};
 
 pub(crate) struct View {
     pub(crate) timeline: TimelineView,
-    /// The CONT splice staged for the next cycle, and the From field's text.
-    /// Never synced to shared memory here: the controller writes it when a
-    /// cycle starts and on each reroll, and syncing it would move a running
-    /// CONT's splice.
     pub(crate) continue_from_frame: u32,
     pub(crate) continue_from_text: String,
     pub(crate) drift: DriftView,
-    /// Previous-frame pressed state for F9, F10, F11, F12, diffed against
-    /// GetAsyncKeyState to detect press edges. Updated every frame regardless
-    /// of focus so a focus change can't leave a key stuck "pressed".
     pub(crate) prev_global_keys: [bool; 4],
 }
 
@@ -38,24 +28,19 @@ impl Default for View {
 }
 
 impl View {
-    /// Stage the next CONT's splice, UI-side only.
     pub(crate) fn stage_continue_frame(&mut self, frame: u32) {
         self.continue_from_frame = frame;
         self.continue_from_text = frame.to_string();
     }
 }
 
-/// The drift banner's scan: replay against recording, X/Z, as positions
-/// arrive. A diagnostic, separate from the transport cycle's watcher.
 #[derive(Default)]
 pub(crate) struct DriftView {
     pub(crate) tracker: DriftTracker,
-    last_logged_level: u8, // 0=none, 1=any, 2=>=1.0, 3=>=5.0
+    last_logged_level: u8,
 }
 
 impl DriftView {
-    /// Scan up to the take's edit limit, and log the first drift past each
-    /// level and the CONT splice verdict.
     pub(crate) fn scan(&mut self, state: &TasSharedState, trajectory_limit: u32, log: &mut UiLog) {
         let previous = (
             self.tracker.max_dx,
@@ -106,8 +91,6 @@ impl DriftView {
     }
 }
 
-/// The window's panels, drawn from the units. Actions they return are
-/// dispatched by the app as they come, as the shortcuts' are.
 impl TasApp {
     pub(crate) fn show_game_exit_banner(&mut self, ctx: &egui::Context) {
         let Some(banner) = self.conn.game_exit_banner.clone() else {
@@ -124,7 +107,6 @@ impl TasApp {
     }
 
     pub(crate) fn show_menu_bar(&mut self, ctx: &egui::Context) {
-        // Top menu bar
         egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("File", |ui| {
@@ -173,9 +155,6 @@ impl TasApp {
                     });
                 });
                 ui.menu_button("View", |ui| {
-                    // Everyday toggles, grouped under "Panels". The
-                    // hotkey labels are advisory only — actual handling
-                    // is in `handle_shortcuts`.
                     ui.label(
                         egui::RichText::new("Panels")
                             .small()
@@ -190,7 +169,6 @@ impl TasApp {
                         ui.weak("Ctrl+L");
                     });
                     ui.separator();
-                    // Debug section — rarely touched diagnostic toggles.
                     ui.label(
                         egui::RichText::new("Debug")
                             .small()
@@ -204,9 +182,6 @@ impl TasApp {
     }
 
     pub(crate) fn show_log_panel(&mut self, ctx: &egui::Context) {
-        // Bottom log panel (hidden by default, toggle via View menu).
-        // Declared FIRST so it sits at the very bottom of the window;
-        // egui stacks subsequent bottom panels above it.
         if self.settings.show_log {
             egui::TopBottomPanel::bottom("log_panel")
                 .resizable(true)
@@ -221,21 +196,13 @@ impl TasApp {
             .rev()
             .find(|line| !line.contains("] [DLL"))
         {
-            // Refusals and aborts are only logged: with the log hidden, its
-            // latest line still shows here.
             egui::TopBottomPanel::bottom("last_log_line").show(ctx, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(last).monospace().weak()).truncate());
             });
         }
     }
 
-    /// Retry the connection and, while it is down, draw the error screen.
-    /// Returns true when the rest of the frame must be skipped.
     pub(crate) fn show_connection_error(&mut self, ctx: &egui::Context) -> bool {
-        // Connection error state
-        // Retry every 2 s (the repaint floor below): the game is often
-        // launched after tas_ui, and the mapping only exists once
-        // TAS_Helper has initialized.
         if self.conn.connect_error.is_some() && self.conn.reconnect_due(self.host.now()) {
             self.try_reconnect();
         }
@@ -263,7 +230,6 @@ impl TasApp {
     }
 
     pub(crate) fn show_left_panel(&mut self, ctx: &egui::Context) {
-        // Left side panel: only shown if at least one sub-panel is visible
         let left_panel_visible = self.settings.show_config || self.settings.show_pico_panel;
         if left_panel_visible {
             egui::SidePanel::left("config_panel")
@@ -283,7 +249,6 @@ impl TasApp {
                             pico::show_panel(ui, &mut self.pico, &mut self.log_lines);
                         }
                     }
-                    // History settings — available even when disconnected.
                     if self.settings.show_config {
                         egui::CollapsingHeader::new("History")
                             .default_open(false)
@@ -315,14 +280,13 @@ impl TasApp {
                             });
                     }
                 });
-        } // left_panel_visible
+        }
     }
 
     pub(crate) fn show_history_panel(
         &mut self,
         ctx: &egui::Context,
     ) -> Vec<history::HistoryAction> {
-        // Right-side history panel (optional)
         let mut history_actions = Vec::new();
         let history_dir = self
             .history
@@ -335,8 +299,6 @@ impl TasApp {
                 .resizable(true)
                 .default_width(280.0)
                 .show(ctx, |ui| {
-                    // Compact header: "History" + count, autosave path in
-                    // the tooltip.
                     ui.horizontal(|ui| {
                         let title = ui.label(
                             egui::RichText::new(format!("History · {}", self.history.list.len()))
@@ -361,10 +323,6 @@ impl TasApp {
                         }
                     });
 
-                    // Same menu signal as the status chip (game_in_game stays
-                    // 1 while paused, so also require the cycle ticking). The
-                    // panel shows "In Menu" rather than "resolving…", since
-                    // nothing is resolved at a menu.
                     let in_menu = !self.arming_allowed();
                     let game_flag = self
                         .conn
@@ -392,17 +350,11 @@ impl TasApp {
     }
 
     pub(crate) fn show_central_panel(&mut self, ctx: &egui::Context) {
-        // Main central area
         egui::CentralPanel::default().show(ctx, |ui| {
-            // Read before the mutable borrow of `shared` below.
             let arming_allowed = self.arming_allowed();
-            // Transport bar at top
             let cmds = if let Some(ref mut shared) = self.conn.shared {
                 let mode = shared.state().mode_enum();
                 let recorded = shared.state().recorded_count;
-                // During catch-up the resume speed lives in resume_speed
-                // (playback_speed is the catch-up multiplier); otherwise it's
-                // the live play speed. The speed buttons highlight and edit it.
                 let resume_speed = self.transport.resume_or_playback_speed();
 
                 transport::show(
@@ -425,12 +377,10 @@ impl TasApp {
                 Vec::new()
             };
 
-            // Same dispatch as keyboard shortcuts, so the two can't diverge.
             for cmd in cmds {
                 self.apply_transport_action(cmd);
             }
 
-            // The take's track, for the timeline's game-clock origin below.
             let take_level = self
                 .take
                 .level(self.conn.shared.as_ref().map(|s| s.state()));
@@ -453,9 +403,6 @@ impl TasApp {
 
                 status::drift_banner(ui, state, &self.view.drift.tracker);
 
-                // The game-clock origin is the take's track, which can differ
-                // from the live one. The selected history entry and the last
-                // known track are fallbacks once the course unloads.
                 let timeline_level = take_level
                     .as_deref()
                     .or(self
@@ -490,11 +437,9 @@ impl TasApp {
                     });
                 }
 
-                // Text-script route: poll_script_file reloads it on save.
                 if open_text_script {
                     let total = state.recorded_count;
                     let events = input_script::runs_from_log(&state.input_log, total);
-                    // Where the game's race clock reads zero, as on the timeline.
                     let timer = timeline::game_timer_anchor(state, timeline_level);
                     let script = input_script::events_to_script(&events, timer);
                     let path = script_watch::ScriptWatch::fresh_path();
@@ -512,7 +457,6 @@ impl TasApp {
                     }
                 }
 
-                // DLL counters, shown only with Debug Config.
                 if self.settings.show_config {
                     ui.separator();
                     ui.horizontal(|ui| {
@@ -530,11 +474,6 @@ impl TasApp {
     }
 
     pub(crate) fn schedule_repaint(&self, ctx: &egui::Context) {
-        // Refresh only as fast as there is something to show. tas_ui's own
-        // rendering at a flat 30 fps costs the game ~10 ms per menu frame
-        // (48 ms vs 58 ms) through GPU contention. Full rate while a TAS mode
-        // is armed or the engine is ticking, a lazy rate at a menu. egui still
-        // repaints immediately on input; this only sets the idle floor.
         let mode_active = self
             .conn
             .shared
@@ -542,9 +481,6 @@ impl TasApp {
             .map(|s| s.mode_volatile() != TasMode::Off as u32)
             .unwrap_or(false);
         let cycle_ticking = self.conn.ticking_within(self.host.now(), 400);
-        // eframe still runs update and paint while minimized, and each painted
-        // frame leaks a little renderer memory on DX12/Vulkan (~15 KB/s at
-        // 60 fps), so idle hard when minimized regardless of mode.
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let refresh_ms = if minimized {
             500

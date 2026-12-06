@@ -75,8 +75,6 @@ bool Inject(DWORD pid, const std::string& dll) {
     DWORD wait = WaitForSingleObject(hThread, 5000);
     if (wait != WAIT_OBJECT_0) {
         Log("LoadLibraryA remote thread timed out/failed (wait=" + std::to_string(wait) + ")");
-        // The remote thread may still be reading the path. Do not free it out
-        // from underneath that thread on timeout.
         CloseHandle(hThread);
         CloseHandle(hProc);
         return false;
@@ -93,11 +91,6 @@ bool Inject(DWORD pid, const std::string& dll) {
     CloseHandle(hThread);
     VirtualFreeEx(hProc, mem, 0, MEM_RELEASE);
 
-    // A DLL that keeps its DllMain loader-lock-safe may export an explicit
-    // initializer instead. Resolve its RVA from a local, reference-free load
-    // and run it in the target only after LoadLibrary has returned there. A
-    // DLL without the export is simply loaded; an export that fails, or
-    // exports that can't be inspected, is a failed injection.
     bool ok = true;
     HMODULE localModule = LoadLibraryExA(dll.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
     if (!localModule) {
@@ -141,7 +134,6 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // One log per run, next to Injector.exe.
     auto exePath = std::filesystem::path(argv[0]).parent_path();
     g_log.open(exePath / "Injector.log", std::ios::trunc);
 

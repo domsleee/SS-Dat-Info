@@ -1,12 +1,3 @@
-//! A fault inside a DLL call into game code crashes the game and leaves a
-//! crash record naming it (DESIGN.md "Crashes"). Sends the test-only fault
-//! command, then reads the record from the mapping this process keeps after
-//! the game is gone.
-//!
-//! A crashing game can cut a replay write short and leave zero-padded
-//! Replay_N.dat files that break every later restart, so the level's replay
-//! files are backed up first and restored if the crash changed them.
-
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,7 +20,6 @@ pub fn run() -> bool {
     };
     let result = crash_and_read_record();
     let restored = restore_replays(&backup);
-    // Leave a working game for whatever runs next.
     let client = harness::ensure_game_running();
     let fresh = client
         .state()
@@ -77,7 +67,6 @@ fn crash_and_read_record() -> Result<(), String> {
     if record.module.is_empty() {
         return Err("the fault address was not resolved to a module".into());
     }
-    // The game dies by itself, or its own error dialog holds it open.
     let deadline = Instant::now() + Duration::from_secs(10);
     while game_pid() == Some(pid) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(100));
@@ -120,7 +109,6 @@ fn backup_replays() -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     Ok(files)
 }
 
-/// Put back every file the crash changed; returns how many.
 fn restore_replays(backup: &[(PathBuf, Vec<u8>)]) -> Result<usize, String> {
     let mut restored = 0;
     for (path, bytes) in backup {

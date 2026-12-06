@@ -1,6 +1,3 @@
-//! Undo/redo recording history: entries, per-level filtering, pinning, the soft
-//! cap, and the bridge to the on-disk v2 history store.
-
 use super::{FinishStamp, IdentityStamps, RecordingSnapshot};
 use crate::history_store::BlobRef;
 use serde::{Deserialize, Serialize};
@@ -15,23 +12,13 @@ pub enum HistoryEntryKind {
     LoadSnapshot,
 }
 
-/// Where an entry's recording lives. Entries loaded from the v2 store start
-/// `OnDisk`: the panel only needs the metadata, and a restore reads the blob
-/// then. A resident snapshot costs a fixed 852 KB (fixed-size buffers), so
-/// keeping every entry resident would cost hundreds of MB.
 pub(crate) enum SnapshotSlot {
-    /// Marker entry (save/load landmark): nothing to restore.
     Marker,
-    /// Resident. `on_disk` is set once the store holds this exact blob, which
-    /// makes the resident copy droppable (`demote_resident_except`).
     Loaded {
         snapshot: RecordingSnapshot,
         on_disk: Option<BlobRef>,
     },
-    /// Restorable; read from the store on demand.
     OnDisk(BlobRef),
-    /// Blob missing/corrupt: visible but inert. The store keeps the blob
-    /// reference itself (so a reappearing file recovers), nothing is needed here.
     Unavailable,
 }
 
@@ -49,86 +36,48 @@ impl SnapshotSlot {
 }
 
 pub struct HistoryEntry {
-    /// Stable, monotonic, never-reused id (the storage identity — NOT the
-    /// positional index). Assigned by `RecordingHistory` on push.
     pub entry_id: u64,
-    /// Pinned entries are exempt from cap-eviction and never GC'd — durable
-    /// named checkpoints that survive across sessions.
     pub pinned: bool,
-    /// User-given name (via rename). When set, it's shown instead of the
-    /// auto-generated `label`. `None` = use the auto label/duration.
     pub custom_name: Option<String>,
     pub label: String,
-    /// Full local-tz creation time. Used for date grouping in the panel.
     pub created_at: chrono::DateTime<chrono::Local>,
     pub kind: HistoryEntryKind,
-    /// Session start tick: 0 for REC entries (recording from the beginning)
-    /// or for markers, the resume tick for CONT entries.
     pub start_tick: u32,
-    /// `recorded_count` at push time. Zero on markers.
     pub end_tick: u32,
-    /// First tick where the recorded position diverged from `rec_coords[0]`
-    /// — the "race-start" landmark. `None` for markers and snapshots with no
-    /// detected movement.
     pub first_moving: Option<u32>,
-    /// Tick where the game's race clock reads zero: the start-line crossing
-    /// on the entry's track. `None` = unknown; times then count from
-    /// `first_moving`.
     pub clock_start: Option<u32>,
-    /// Race time in centiseconds when the session ended by crossing the
-    /// finish line (the HUD timer the finish-line watch auto-stopped at).
-    /// `None` = the session was stopped by hand. Drives the
-    /// "Finish m:ss.cc" label and the flag in the panel.
     pub finish_time_cs: Option<u32>,
-    /// `true` when `finish_time_cs` came from the HUD timer (exact); `false`
-    /// when it was derived from the recording's start-line / finish-line
-    /// crossings (within ~0.05 s of the game's timer - shown with a "~").
     pub finish_time_exact: bool,
-    /// Level code (e.g. "FE") the entry was created on, from the DLL's live
-    /// level_id at push time. `None` when the level was unknown (menu). Used by
-    /// the panel's per-level filter.
     pub level: Option<String>,
-    /// Physics-mode stamp at push time (`tas_shared::physics_mode_label`,
-    /// e.g. `OpenGL/53-bit`). None = unknown / pre-stamp entry. Restoring an
-    /// entry under a different mode replays different physics.
     pub physics: Option<String>,
-    /// Rider stamp at push time (`tas_shared::rider_label`, e.g.
-    /// `Vincent · goofy`). None = unknown / pre-stamp entry. Restoring an
-    /// entry recorded as another character or stance replays different
-    /// physics.
     pub rider: Option<String>,
-    /// Raw identity words behind the stamps, for exact save round trips.
     pub stamps: IdentityStamps,
     snapshot: SnapshotSlot,
 }
 
 impl HistoryEntry {
-    /// A new entry for `snapshot`: a resident take, or `Marker`. Its length
-    /// and first-moving tick come from the take (0 / None on a marker).
     fn new(label: String, kind: HistoryEntryKind, snapshot: SnapshotSlot) -> Self {
         let end_tick = snapshot.loaded().map_or(0, |s| s.recorded_count);
         let first_moving = snapshot
             .loaded()
             .and_then(|s| tas_shared::align::detect_first_moving(s.rec_coords.as_ref(), end_tick));
         Self {
-            entry_id: 0, // assigned by RecordingHistory on push
+            entry_id: 0,
             pinned: false,
             custom_name: None,
             label,
             created_at: chrono::Local::now(),
             kind,
-            // start_tick is overwritten by `with_session` for CONT entries
-            // that know their resume point; REC entries leave it at 0.
             start_tick: 0,
             end_tick,
             first_moving,
-            clock_start: None,    // set by RecordingHistory on push
-            finish_time_cs: None, // set by push_completed_session for finished runs
+            clock_start: None,
+            finish_time_cs: None,
             finish_time_exact: false,
-            level: None,   // stamped from live_level by RecordingHistory on push
-            physics: None, // stamped from live_physics by RecordingHistory on push
-            rider: None,   // stamped from live_rider by RecordingHistory on push
-            stamps: IdentityStamps::default(), // stamped from live_stamps on push
+            level: None,
+            physics: None,
+            rider: None,
+            stamps: IdentityStamps::default(),
             snapshot,
         }
     }
@@ -148,30 +97,14 @@ pub struct RecordingHistory {
     capacity: usize,
     entries: Vec<HistoryEntry>,
     current_index: Option<usize>,
-    /// Next stable entry id to hand out. Authoritative + monotonic; never
-    /// reused. Restored (and bumped past) on load.
     next_entry_id: u64,
-    /// Bumped on every mutation (structural / metadata / cursor) so the app can
-    /// cheaply detect "history changed, re-persist" without diffing.
     revision: u64,
-    /// Current level code (e.g. "FE") from the DLL's live level_id; the app
-    /// refreshes it every frame. Stamped onto each entry at push time so the
-    /// panel can filter history per level. None = unknown/menu.
     live_level: Option<String>,
-    /// Set between a level change and the scan publishing the new track, so
-    /// "we don't know yet" is distinguishable from "we are on this track".
     level_resolving: bool,
-    /// v2 store directory; where `OnDisk` entries are read from on restore.
     blob_dir: Option<PathBuf>,
-    /// Problems hit while reading blobs on demand (the app logs and clears).
     warnings: Vec<String>,
-    /// Live physics-mode stamp from the DLL (renderer + x87 precision),
-    /// refreshed by the app every frame; stamped onto pushed entries.
     live_physics: Option<String>,
-    /// Live rider stamp (character · stance), see `set_live_rider`.
     live_rider: Option<String>,
-    /// Live raw identity words, refreshed alongside the label stamps;
-    /// stamped onto pushed entries for exact save round trips.
     live_stamps: Option<IdentityStamps>,
 }
 
@@ -193,7 +126,6 @@ impl RecordingHistory {
         }
     }
 
-    /// Refresh the physics-mode stamp given to subsequently pushed entries.
     pub fn set_live_physics(&mut self, label: Option<String>) {
         if label.is_some() && self.live_physics != label {
             self.live_physics = label;
@@ -204,8 +136,6 @@ impl RecordingHistory {
         self.live_physics.as_deref()
     }
 
-    /// Live rider stamp (character · stance). Like the physics stamp, an
-    /// unknown live value never erases a known one.
     pub fn set_live_rider(&mut self, label: Option<String>) {
         if label.is_some() && self.live_rider != label {
             self.live_rider = label;
@@ -216,8 +146,6 @@ impl RecordingHistory {
         self.live_rider.as_deref()
     }
 
-    /// Refresh the raw identity words given to subsequently pushed entries.
-    /// Unknown halves never erase known ones (same rule as the labels).
     pub fn set_live_stamps(&mut self, stamps: IdentityStamps) {
         let cur = self.live_stamps.get_or_insert_with(IdentityStamps::default);
         if stamps.renderer_id.is_some() {
@@ -237,8 +165,6 @@ impl RecordingHistory {
         }
     }
 
-    /// Where lazily-loaded entries read their blobs from. Set before
-    /// `apply_loaded`; without it an `OnDisk` entry cannot be restored.
     pub fn set_blob_dir(&mut self, dir: PathBuf) {
         self.blob_dir = Some(dir);
     }
@@ -246,10 +172,6 @@ impl RecordingHistory {
     pub fn take_warnings(&mut self) -> Vec<String> {
         std::mem::take(&mut self.warnings)
     }
-    /// Make entry `index` resident (reading its blob if needed) and return it.
-    /// A blob that fails to read turns the entry `Unavailable` and records a
-    /// warning; the cursor is NOT moved here so a failed restore leaves the
-    /// selection where it was.
     fn load_slot(&mut self, index: usize) -> Option<&RecordingSnapshot> {
         let blob = match &self.entries[index].snapshot {
             SnapshotSlot::Loaded { .. } => return self.entries[index].snapshot.loaded(),
@@ -282,9 +204,6 @@ impl RecordingHistory {
         }
     }
 
-    /// Drop resident copies the store already holds, except `keep` and the
-    /// current entry. Restores are rare user actions and a blob re-reads in
-    /// about a millisecond, so "at most the one you just used" is enough.
     fn demote_resident_except(&mut self, keep: usize) {
         let current = self.current_index;
         for (i, e) in self.entries.iter_mut().enumerate() {
@@ -302,8 +221,6 @@ impl RecordingHistory {
         }
     }
 
-    /// The writer committed `id`'s blob: its resident copy is now droppable,
-    /// and is dropped unless it is the current entry.
     pub fn mark_durable(&mut self, id: u64, blob: BlobRef) {
         let Some(i) = self.entries.iter().position(|e| e.entry_id == id) else {
             return;
@@ -325,53 +242,28 @@ impl RecordingHistory {
         }
     }
 
-    /// Refresh the level code stamped onto subsequently pushed entries and
-    /// used by the panel's per-level view. STICKY: `None` (menu / unknown) is
-    /// ignored so the panel keeps showing the track you were just on — you're
-    /// almost always between restarts of the same level, and entries pushed
-    /// at the menu (e.g. a save marker right after a run) still belong to it.
-    /// Not a history mutation — does not bump the revision.
     pub fn set_live_level(&mut self, level: Option<&str>) {
         if let Some(code) = level {
             if self.live_level.as_deref() != Some(code) {
                 self.live_level = Some(code.to_owned());
             }
-            // A concrete reading ends any transition.
             self.level_resolving = false;
         }
     }
 
-    /// We are in a level context whose track has not been identified yet.
-    ///
-    /// Driven by the DLL's `level_epoch` / `level_scan_epoch` pair: level_scan
-    /// bumps the epoch when the level path changes or becomes unavailable, and
-    /// the scan epoch catches up once the new track is identified. Until then
-    /// the old track must not be asserted: a wrong tag is worse than no tag,
-    /// because an untagged entry is visibly untagged and a mis-stamped one is
-    /// not.
-    ///
-    /// Idempotent; called every frame while unresolved.
     pub fn enter_resolving(&mut self) {
         self.live_level = None;
         self.level_resolving = true;
     }
 
-    /// True between a level change and the scan publishing the new track. The
-    /// panel should say so rather than assert a track it cannot currently know.
     pub fn level_is_resolving(&self) -> bool {
         self.level_resolving
     }
 
-    /// The level code new entries are currently stamped with (None = unknown).
     pub fn live_level(&self) -> Option<&str> {
         self.live_level.as_deref()
     }
 
-    /// Backfill level tags on entries persisted before tagging existed, by
-    /// classifying each snapshot's spawn position (rec_coords[0]). Only
-    /// unambiguous spawns are tagged (the classifier refuses shared clusters),
-    /// so a wrong tag can't hide an entry from its real level. Returns the
-    /// number of entries tagged.
     pub fn backfill_levels<F>(&mut self, classify: F) -> usize
     where
         F: Fn(&[f32; 3]) -> Option<&'static str>,
@@ -381,9 +273,6 @@ impl RecordingHistory {
             if self.entries[i].level.is_some() {
                 continue;
             }
-            // Only the spawn coordinate is needed. For an on-disk entry read
-            // the blob transiently rather than making it resident: this runs
-            // once per untagged entry, and the tag is persisted afterwards.
             let spawn = match &self.entries[i].snapshot {
                 SnapshotSlot::Loaded { snapshot, .. } => {
                     (snapshot.recorded_count > 0).then_some(snapshot.rec_coords[0])
@@ -404,7 +293,7 @@ impl RecordingHistory {
             }
         }
         if tagged > 0 {
-            self.bump(); // persist the new tags
+            self.bump();
         }
         tagged
     }
@@ -418,8 +307,6 @@ impl RecordingHistory {
         id
     }
 
-    /// Monotonic change counter — compare across frames to know if a persist is
-    /// needed. Rename and pin bump this even though len/cursor are unchanged.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -432,10 +319,6 @@ impl RecordingHistory {
         self.next_entry_id
     }
 
-    /// Raise the next-id allocator to at least `floor`. Used on startup so an
-    /// EMPTY load (a valid empty manifest, or a corrupt manifest that preserved
-    /// blobs) still advances past any id that already exists on disk — otherwise
-    /// the next new entry restarts at 1 and collides with a preserved blob.
     pub fn adopt_id_floor(&mut self, floor: u64) {
         if floor > self.next_entry_id {
             self.next_entry_id = floor;
@@ -462,11 +345,6 @@ impl RecordingHistory {
         )
     }
 
-    /// Like `push_snapshot_data` but records the session's `start_tick` /
-    /// `end_tick` on the entry so the panel can render "from <tick> ·
-    /// <in-game time>" without parsing the label string. `stamps` overrides
-    /// the live identity for takes that were not just recorded (edits of a
-    /// loaded take); `None` stamps the live words (fresh sessions).
     pub fn push_snapshot_data_with_session(
         &mut self,
         snapshot: RecordingSnapshot,
@@ -485,10 +363,6 @@ impl RecordingHistory {
         )
     }
 
-    /// A REC / CONT session that just ended. `finish` is the race time when
-    /// the finish-line watch stopped it (the entry then shows the flag and
-    /// "Finish m:ss.cc", whatever it is later renamed to); `None` for a
-    /// session stopped by hand.
     pub fn push_completed_session(
         &mut self,
         snapshot: RecordingSnapshot,
@@ -507,9 +381,6 @@ impl RecordingHistory {
         )
     }
 
-    /// A loaded file's identity comes from its header, not the live game —
-    /// the caller passes the take's stamps (`None` only when the header had
-    /// none, which stays unknown rather than backfilling live).
     pub fn push_loaded_snapshot(
         &mut self,
         state: &TasSharedState,
@@ -527,10 +398,6 @@ impl RecordingHistory {
         )
     }
 
-    /// Record a save marker without changing the current restored state.
-    /// `stamps` carries the saved take's identity into the auto-pushed
-    /// "Current recording" entry when the buffer holds a loaded take;
-    /// `None` keeps the live stamps (a genuinely new recording).
     pub fn push_save_marker(
         &mut self,
         state: &TasSharedState,
@@ -552,7 +419,6 @@ impl RecordingHistory {
         marker.entry_id = self.alloc_id();
         marker.level = self.live_level.clone();
         if let Some(current) = self.current_index {
-            // Save belongs to the current visible state without changing selection.
             let insert_at = (current + 1).min(self.entries.len());
             self.entries.insert(insert_at, marker);
             self.enforce_capacity();
@@ -563,39 +429,23 @@ impl RecordingHistory {
         self.bump();
     }
 
-    /// Whether entry `i` belongs to the track we are currently on — the SAME
-    /// rule the history panel filters by (matching level, or untagged).
-    ///
-    /// Undo, redo and restore all check it, because they index entries
-    /// directly and must not restore another track's recording over the
-    /// live buffer.
     pub fn entry_on_current_level(&self, i: usize) -> bool {
         if i >= self.entries.len() {
             return false;
         }
-        // While resolving the track is unknown, so nothing qualifies.
         if self.level_resolving {
             return false;
         }
         match (self.live_level.as_deref(), self.entries[i].level.as_deref()) {
             (Some(want), Some(have)) => want == have,
-            // Untagged entries (made before tagging, or while the track was
-            // unknown) are allowed everywhere: hiding them would strand the
-            // user's history. The guarantee is "nothing tagged with another
-            // track", not "nothing unknown".
             _ => true,
         }
     }
 
-    /// Whether undo / redo may land on entry `i`: it holds a take, and that
-    /// take belongs to the current track.
     fn restorable_here(&self, i: usize) -> bool {
         self.entries[i].can_restore() && self.entry_on_current_level(i)
     }
 
-    /// Make entry `i` current and return its take. Loads BEFORE moving the
-    /// cursor: an unreadable blob must not leave the selection on an entry
-    /// that just turned inert.
     fn select(&mut self, i: usize) -> Option<&RecordingSnapshot> {
         self.load_slot(i)?;
         self.current_index = Some(i);
@@ -620,8 +470,6 @@ impl RecordingHistory {
         if index >= self.entries.len() {
             return None;
         }
-        // The index comes from the UI, so enforce the per-level rule here
-        // rather than relying on the panel's row filter.
         if !self.entry_on_current_level(index) {
             return None;
         }
@@ -632,8 +480,6 @@ impl RecordingHistory {
         self.current_index
     }
 
-    /// Whether the current entry holds exactly the take in `state`: the same
-    /// length and input. Reads its blob if it is on disk.
     pub fn current_holds(&mut self, state: &TasSharedState) -> bool {
         let Some(index) = self.current_index else {
             return false;
@@ -649,17 +495,11 @@ impl RecordingHistory {
         })
     }
 
-    /// Clear the "current" pointer so no row is highlighted. Does not
-    /// touch any entry data. Used by the panel when the user clicks
-    /// empty space to deselect.
     pub fn clear_selection(&mut self) {
         self.current_index = None;
         self.bump();
     }
 
-    // ===== v2 store bridge =====
-
-    /// Convert the in-memory history to the store's entry list (row order).
     pub fn to_stored_entries(&self) -> Vec<crate::history_store::StoredEntry> {
         self.entries
             .iter()
@@ -682,9 +522,6 @@ impl RecordingHistory {
                     stamps: e.stamps.clone(),
                     created_at_iso: e.created_at.to_rfc3339(),
                 },
-                // Bytes travel only for snapshots the store does not have
-                // yet. On-disk and durable entries send `None`; the store
-                // keeps their blob reference (ids are never reused).
                 snapshot: match &e.snapshot {
                     SnapshotSlot::Loaded {
                         snapshot,
@@ -696,22 +533,14 @@ impl RecordingHistory {
             .collect()
     }
 
-    /// The stable id of the current (selected) entry, if any.
     pub fn current_entry_id(&self) -> Option<u64> {
         self.current_index.map(|i| self.entries[i].entry_id)
     }
 
-    /// Tag an entry with the track it belongs to.
-    ///
-    /// Used for recovered checkpoints, which carry the level they were
-    /// recorded on; the live level is unknown at startup. `None` leaves the
-    /// entry untagged, i.e. visible on every track.
     pub fn set_level(&mut self, entry_id: u64, level: Option<String>) -> bool {
         if !self.update_entry(entry_id, level, |e| &mut e.level) {
             return false;
         }
-        // A recovered entry learns its track after the push, so the push
-        // could not find where the race clock started.
         if let Some(e) = self.entries.iter_mut().find(|e| e.entry_id == entry_id) {
             if e.clock_start.is_none() {
                 e.clock_start = e.snapshot.loaded().and_then(|s| {
@@ -726,28 +555,18 @@ impl RecordingHistory {
         true
     }
 
-    /// Stamp the rider a recovered entry was recorded as (the checkpoint
-    /// carries it; the live rider is unknown during startup). See set_level.
     pub fn set_rider(&mut self, entry_id: u64, rider: Option<String>) -> bool {
         self.update_entry(entry_id, rider, |e| &mut e.rider)
     }
 
-    /// Stamp the physics mode a recovered entry was recorded under (the
-    /// checkpoint carries it; the live physics is unknown during startup).
-    /// See set_level.
     pub fn set_physics(&mut self, entry_id: u64, physics: Option<String>) -> bool {
         self.update_entry(entry_id, physics, |e| &mut e.physics)
     }
 
-    /// Stamp the raw identity words a recovered entry was recorded with (the
-    /// checkpoint carries them; the live words are unknown during startup).
-    /// See set_level.
     pub fn set_stamps(&mut self, entry_id: u64, stamps: IdentityStamps) -> bool {
         self.update_entry(entry_id, stamps, |e| &mut e.stamps)
     }
 
-    /// Set one field of entry `entry_id`, bumping the revision only on a
-    /// change. False when the entry is gone or already holds `value`.
     fn update_entry<T: PartialEq>(
         &mut self,
         entry_id: u64,
@@ -780,15 +599,12 @@ impl RecordingHistory {
         if changed {
             self.bump();
             if !pinned {
-                // Unpinning can push the unpinned count back over the cap.
                 self.enforce_capacity();
             }
         }
         found
     }
 
-    /// Set (or clear, if blank) the user-given name of an entry. Leaves the
-    /// auto `label` (and its duration) intact; the name is shown instead.
     pub fn rename(&mut self, entry_id: u64, name: impl Into<String>) -> bool {
         let name = name.into();
         let new = {
@@ -810,8 +626,6 @@ impl RecordingHistory {
         }
     }
 
-    /// Change the soft cap (max unpinned entries) and trim immediately. Used
-    /// by the config-panel setting.
     pub fn set_capacity(&mut self, capacity: usize) {
         let cap = capacity.max(1);
         if cap != self.capacity {
@@ -821,8 +635,6 @@ impl RecordingHistory {
         }
     }
 
-    /// Rebuild the in-memory history from a v2-store load. Unavailable entries
-    /// (snapshot == None but kind expects one) come in inert (can't restore).
     pub fn apply_loaded(
         &mut self,
         loaded: Vec<crate::history_store::LoadedEntry>,
@@ -880,12 +692,9 @@ impl RecordingHistory {
             .next_entry_id
             .max(next_entry_id_floor)
             .max(max_id_plus_1);
-        // Respect the store's already-resolved cursor exactly (it fell back to
-        // the nearest available entry, or None). Do NOT silently jump to newest.
         self.current_index = current_entry_id
             .and_then(|id| self.entries.iter().position(|e| e.entry_id == id))
             .filter(|&i| self.entries[i].can_restore());
-        // A lowered cap (e.g. settings changed between sessions) trims on load.
         self.enforce_capacity_preserving_none();
         self.bump();
     }
@@ -918,8 +727,6 @@ impl RecordingHistory {
         &self.entries
     }
 
-    /// Evict to the cap (see `evict_to_cap`), then select the newest
-    /// restorable entry if nothing is selected.
     fn enforce_capacity(&mut self) {
         self.evict_to_cap();
         if self.current_index.is_none() {
@@ -932,16 +739,10 @@ impl RecordingHistory {
         }
     }
 
-    /// Enforce the cap but leave a `None` cursor as `None` (used on load, where
-    /// the store already resolved the cursor and a deliberate `None` must stand).
     fn enforce_capacity_preserving_none(&mut self) {
         self.evict_to_cap();
     }
 
-    /// Soft cap: `capacity` bounds the UNPINNED count. Pinned entries and the
-    /// current entry are never evicted; evicts the oldest unpinned, non-current
-    /// entry until the unpinned count fits (so total can exceed `capacity` when
-    /// there are many pins — pins win).
     fn evict_to_cap(&mut self) {
         loop {
             let unpinned = self.entries.iter().filter(|e| !e.pinned).count();
@@ -956,7 +757,7 @@ impl RecordingHistory {
                 .find(|(i, e)| !e.pinned && cur != Some(*i))
                 .map(|(i, _)| i);
             let Some(victim) = victim else {
-                break; // only pinned and/or the current entry remain
+                break;
             };
             self.entries.remove(victim);
             self.current_index = self
@@ -1007,8 +808,6 @@ impl RecordingHistory {
         self.entries.push(entry);
         let newest = self.entries.len() - 1;
         self.current_index = Some(newest);
-        // The previous take is no longer current: if the store already holds
-        // its blob, its resident 852 KB copy can go.
         self.demote_resident_except(newest);
         self.enforce_capacity();
         self.bump();
@@ -1072,7 +871,7 @@ mod tests {
         assert!(history.push_snapshot(&a, "A"));
         assert!(history.push_snapshot(&b, "B"));
         assert!(history.push_snapshot(&c, "C"));
-        let _ = history.undo(); // now on B
+        let _ = history.undo();
         assert_eq!(history.current_index(), Some(1));
         assert_eq!(history.redo_depth(), 1);
 
@@ -1125,7 +924,6 @@ mod tests {
         assert!(history.push_snapshot(&b, "B"));
         history.push_save_marker(&b, Path::new("run.tasrec"), None);
 
-        // Save marker cannot be restored directly.
         assert!(history.restore_index(2).is_none());
         let snap = history.restore_index(0).unwrap();
         assert_eq!(snap.input_log[0], 0x01);
@@ -1144,8 +942,6 @@ mod tests {
         assert_eq!(history.current_index(), Some(1));
     }
 
-    /// `adopt_id_floor` raises the allocator (never lowers it), so an empty
-    /// load that nonetheless has a high stored next-id can't reissue old ids.
     #[test]
     fn adopt_id_floor_only_raises() {
         let mut h = RecordingHistory::new(8);
@@ -1209,13 +1005,11 @@ mod tests {
                 .all(|e| matches!(e.snapshot, SnapshotSlot::OnDisk(_))),
             "nothing resident after a lazy load"
         );
-        // Re-persisting sends no bytes for on-disk entries.
         assert!(history
             .to_stored_entries()
             .iter()
             .all(|e| e.snapshot.is_none()));
 
-        // Restore reads the blob on demand.
         let snap = history.restore_index(0).expect("restorable");
         assert_eq!(snap.recorded_count, 3);
         assert_eq!(snap.input_log[0], 1);
@@ -1223,7 +1017,6 @@ mod tests {
             history.entries()[0].snapshot,
             SnapshotSlot::Loaded { .. }
         ));
-        // Restoring another entry drops the previous resident copy to disk.
         history.restore_index(1).expect("restorable");
         assert!(matches!(
             history.entries()[0].snapshot,
@@ -1234,8 +1027,6 @@ mod tests {
             SnapshotSlot::Loaded { .. }
         ));
 
-        // A corrupt blob makes the entry inert with a warning; the cursor
-        // stays on the entry that was current.
         let p = dir.join("1.tasrec");
         let mut bytes = std::fs::read(&p).unwrap();
         bytes[4] ^= 0xFF;
@@ -1245,8 +1036,6 @@ mod tests {
         assert_eq!(history.current_index(), Some(1));
         assert!(!history.take_warnings().is_empty());
 
-        // A session take stays resident until the writer reports it durable,
-        // then drops once it is no longer current.
         let mut state = tas_shared::zeroed_boxed();
         state.recorded_count = 4;
         state.input_log[0] = 9;
@@ -1400,8 +1189,6 @@ mod tests {
             history.entries()[0].physics.as_deref(),
             Some("OpenGL/53-bit")
         );
-        // An unknown live mode (DLL not attached / not sampled yet) never
-        // erases a known one.
         history.set_live_physics(None);
         assert_eq!(history.live_physics(), Some("OpenGL/53-bit"));
 
@@ -1435,15 +1222,12 @@ mod tests {
     #[test]
     fn backfill_levels_tags_unambiguous_spawns_idempotently() {
         let mut h = RecordingHistory::new(8);
-        // FE-spawn recording (unique cluster → taggable).
         let mut fe = state_with_ticks(10);
         fe.rec_coords[0] = [519.2, -1401.6, 53.6];
         assert!(h.push_snapshot(&fe, "fe run"));
-        // Alpine-spawn recording (shared cluster → must stay untagged).
         let mut alpine = state_with_ticks(10);
         alpine.rec_coords[0] = [642.9, -842.2, 96.5];
         assert!(h.push_snapshot(&alpine, "alpine run"));
-        // Simulate pre-tagging entries.
         for e in &mut h.entries {
             e.level = None;
         }
@@ -1457,7 +1241,6 @@ mod tests {
         assert_eq!(h.entries()[1].level, None);
         assert!(h.revision() > rev, "tagging must mark history dirty");
 
-        // Idempotent: second pass tags nothing, revision untouched.
         let rev = h.revision();
         assert_eq!(
             h.backfill_levels(crate::start_line::level_code_from_spawn),
@@ -1466,17 +1249,12 @@ mod tests {
         assert_eq!(h.revision(), rev);
     }
 
-    /// Quitting FE and loading Forest Medium goes known(FE) -> unknown -> known(FM).
-    /// During the unknown window the old level must not be asserted, or the
-    /// panel filters to FE and entries pushed mid-load are stamped FE.
     #[test]
     fn level_change_does_not_carry_the_old_level_into_the_new_one() {
         let mut h = RecordingHistory::new(8);
         h.set_live_level(Some("FE"));
         assert_eq!(h.live_level(), Some("FE"));
 
-        // Player quits to the menu and starts loading Forest Medium; the DLL
-        // reports an unknown level until the new track is identified.
         h.enter_resolving();
 
         assert_ne!(
@@ -1492,7 +1270,6 @@ mod tests {
              silently rendered as the previous level"
         );
 
-        // Anything pushed while resolving must NOT be stamped with the old level.
         let mut snap = RecordingSnapshot::new_empty();
         snap.recorded_count = 10;
         h.push_snapshot_data(snap, "mid-load");
@@ -1502,15 +1279,11 @@ mod tests {
             "an entry pushed mid-transition must be untagged, never tagged FE"
         );
 
-        // Scan resolves: now we genuinely know.
         h.set_live_level(Some("FM"));
         assert_eq!(h.live_level(), Some("FM"));
         assert!(!h.level_is_resolving());
     }
 
-    /// Clicking a history row must not reach across tracks. `restore_index`
-    /// takes an index from the UI, so it enforces the per-level rule itself
-    /// rather than relying on the panel's row filter.
     #[test]
     fn restore_index_does_not_cross_levels() {
         let mut h = RecordingHistory::new(8);
@@ -1525,20 +1298,16 @@ mod tests {
         fm.recorded_count = 20;
         h.push_snapshot_data(fm, "fm-run");
 
-        // Index 0 is the FE entry; we are on FM.
         assert_eq!(h.entries()[0].level.as_deref(), Some("FE"));
         assert!(
             h.restore_index(0).is_none(),
             "restoring another track's entry by index must be refused, not just \
              hidden from the list"
         );
-        // ...and the refusal must not have moved the selection.
         assert_ne!(h.current_index(), Some(0));
 
-        // The FM entry restores fine.
         assert!(h.restore_index(1).is_some());
 
-        // While resolving nothing qualifies: the track is unknown.
         h.enter_resolving();
         assert!(
             h.restore_index(1).is_none(),
@@ -1546,15 +1315,10 @@ mod tests {
         );
     }
 
-    /// A recovered recording must not show on every track. Recovered
-    /// checkpoints are pushed at startup, before the live level is known, so
-    /// the level comes from the checkpoint instead; pinning must not exempt
-    /// the entry from the per-level filter.
     #[test]
     fn a_recovered_entry_is_tagged_and_does_not_leak_across_tracks() {
         let mut h = RecordingHistory::new(8);
 
-        // Startup ordering: the recovery push happens before any level sync.
         h.set_live_level(None);
         let mut snap = RecordingSnapshot::new_empty();
         snap.recorded_count = 10;
@@ -1566,11 +1330,9 @@ mod tests {
             "precondition: the push itself cannot know the level"
         );
 
-        // The checkpoint knew: it was recorded on FE.
         h.set_level(id, Some("FE".to_string()));
         h.set_pinned(id, true);
 
-        // On Forest Medium it must be gone — pinning must not exempt it.
         h.set_live_level(Some("FM"));
         let idx = h.entries().iter().position(|e| e.entry_id == id).unwrap();
         assert!(
@@ -1579,14 +1341,11 @@ mod tests {
         );
         assert!(h.restore_index(idx).is_none());
 
-        // Back on FE it is available again.
         h.set_live_level(Some("FE"));
         assert!(h.entry_on_current_level(idx));
         assert!(h.restore_index(idx).is_some());
     }
 
-    /// A checkpoint written before the level was carried still loads, and stays
-    /// visible everywhere — the honest state for one we genuinely cannot place.
     #[test]
     fn a_recovered_entry_with_no_recorded_level_stays_untagged() {
         let mut h = RecordingHistory::new(8);
@@ -1602,13 +1361,10 @@ mod tests {
         assert!(h.entry_on_current_level(idx));
     }
 
-    /// Untagged entries stay restorable on every track, deliberately (see
-    /// `entry_on_current_level`), except while the track is resolving.
     #[test]
     fn untagged_entries_remain_restorable() {
         let mut h = RecordingHistory::new(8);
 
-        // Pushed with no live level => untagged.
         h.set_live_level(None);
         let mut legacy = RecordingSnapshot::new_empty();
         legacy.recorded_count = 10;
@@ -1621,13 +1377,10 @@ mod tests {
             "an untagged entry must stay reachable on any track"
         );
 
-        // But not while we do not know the track at all.
         h.enter_resolving();
         assert!(h.restore_index(0).is_none());
     }
 
-    /// Ctrl+Z must not reach across tracks: undo/redo walk the unfiltered
-    /// entry list, not the rows the panel shows.
     #[test]
     fn undo_does_not_cross_levels() {
         let mut h = RecordingHistory::new(8);
@@ -1642,8 +1395,6 @@ mod tests {
         fm.recorded_count = 20;
         h.push_snapshot_data(fm, "fm-run");
 
-        // On FM with only one FM entry, there is nothing to undo TO. The FE
-        // entry is on another track and must not be offered.
         assert_eq!(
             h.undo_depth(),
             0,
@@ -1654,13 +1405,10 @@ mod tests {
             "Ctrl+Z must not restore another track's recording"
         );
 
-        // Back on FE it is reachable again.
         h.set_live_level(Some("FE"));
         assert_eq!(h.undo_depth(), 1);
     }
 
-    /// A recovered entry is pushed before its track is known; stamping the
-    /// track afterwards also finds where its race clock started.
     #[test]
     fn stamping_a_recovered_entrys_track_finds_its_clock_start() {
         let mut state = tas_shared::zeroed_boxed();
@@ -1682,7 +1430,6 @@ mod tests {
         assert_eq!(h.live_level(), None);
         h.set_live_level(Some("FE"));
         assert_eq!(h.live_level(), Some("FE"));
-        // Menu / unknown must NOT clear the last-known level.
         h.set_live_level(None);
         assert_eq!(h.live_level(), Some("FE"));
         h.set_live_level(Some("AM"));
@@ -1740,9 +1487,9 @@ mod tests {
         for lbl in ["A", "B", "C"] {
             h.push_snapshot(&state_with_ticks(10), lbl);
         }
-        h.restore_index(0); // select the oldest
+        h.restore_index(0);
         let a_id = h.entries()[0].entry_id;
-        h.capacity = 2; // tighten below the count
+        h.capacity = 2;
         h.enforce_capacity();
         assert!(
             h.entries().iter().any(|e| e.entry_id == a_id),
@@ -1777,7 +1524,6 @@ mod tests {
         for i in 0..6 {
             h.push_snapshot(&state_with_ticks(5), format!("S{}", i));
         }
-        // cap 3 + 6 pushes ⇒ ids 1,2,3 were front-evicted; 4,5,6 remain.
         let evicted = [1u64, 2, 3];
         let next_before = h.next_entry_id();
 
@@ -1789,8 +1535,6 @@ mod tests {
         let mut h2 = RecordingHistory::new(3);
         h2.apply_loaded(res.entries, res.current_entry_id, res.next_entry_id);
 
-        // A new push after reload must get a FRESH id, never an evicted one —
-        // even though the evicted ids are now "gaps" below the surviving set.
         h2.push_snapshot(&state_with_ticks(5), "new");
         let new_id = h2
             .entries()
@@ -1824,7 +1568,7 @@ mod tests {
         for i in 0..6 {
             h.push_snapshot(&state_with_ticks(5), format!("S{}", i));
         }
-        let pin_id = h.entries()[0].entry_id; // oldest — would normally evict first
+        let pin_id = h.entries()[0].entry_id;
         assert!(h.set_pinned(pin_id, true));
         h.restore_index(1);
         let cur_id = h.current_entry_id();
@@ -1834,7 +1578,6 @@ mod tests {
             .persist(&h.to_stored_entries(), cur_id, h.next_entry_id())
             .unwrap();
         let (_s, res) = HistoryStore::open_eager(dir.clone()).unwrap();
-        // Load into a history with a cap FAR below the entry count.
         let mut h2 = RecordingHistory::new(2);
         h2.apply_loaded(res.entries, res.current_entry_id, res.next_entry_id);
 
@@ -1878,7 +1621,6 @@ mod tests {
         let r1 = h.revision();
         assert!(h.set_pinned(id, true));
         assert!(h.revision() > r1);
-        // no-op rename + pin must NOT bump
         let r2 = h.revision();
         h.rename(id, "A2");
         h.set_pinned(id, true);
@@ -1925,7 +1667,6 @@ mod tests {
             h2.next_entry_id(),
             max_loaded_id
         );
-        // snapshot content survives the round-trip
         let a2 = h2.entries().iter().find(|e| e.label == "A").unwrap();
         assert!(a2.can_restore());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1942,7 +1683,7 @@ mod tests {
         let mut h = RecordingHistory::new(16);
         h.push_snapshot(&state_with_ticks(5), "Recorded 0:05");
         let id = h.entries()[0].entry_id;
-        assert!(h.rename(id, "  my best run  ")); // trims whitespace
+        assert!(h.rename(id, "  my best run  "));
 
         let (mut store, _) = HistoryStore::open_eager(dir.clone()).unwrap();
         store
@@ -1963,7 +1704,6 @@ mod tests {
             "auto label preserved alongside name"
         );
 
-        // Blank rename clears the custom name.
         assert!(h2.rename(id, "   "));
         assert_eq!(
             h2.entries()
@@ -1992,9 +1732,9 @@ mod tests {
         let a = h.entries()[0].entry_id;
         h.set_pinned(a, true);
         h.push_snapshot(&state_with_ticks(5), "B");
-        h.push_snapshot(&state_with_ticks(5), "C"); // current=C; A pinned + B,C unpinned
+        h.push_snapshot(&state_with_ticks(5), "C");
         assert_eq!(h.len(), 3);
-        h.set_pinned(a, false); // now unpinned A,B,C = 3 > cap 2 -> evict oldest (A)
+        h.set_pinned(a, false);
         assert!(
             !h.entries().iter().any(|e| e.entry_id == a),
             "unpinned-over-cap A evicted"
@@ -2021,7 +1761,7 @@ mod tests {
             .unwrap();
 
         let (_s, res) = HistoryStore::open_eager(dir.clone()).unwrap();
-        let mut h2 = RecordingHistory::new(3); // smaller cap
+        let mut h2 = RecordingHistory::new(3);
         h2.apply_loaded(res.entries, res.current_entry_id, res.next_entry_id);
         assert_eq!(
             h2.entries().iter().filter(|e| !e.pinned).count(),
@@ -2042,27 +1782,21 @@ mod tests {
         assert!(history.push_snapshot(&s2, "15 ticks"));
         assert!(history.push_snapshot(&s3, "25 ticks"));
 
-        // Undo to 15
         let snap = history.undo().unwrap();
         assert_eq!(snap.recorded_count, 15);
 
-        // Undo to 5
         let snap = history.undo().unwrap();
         assert_eq!(snap.recorded_count, 5);
 
-        // Can't undo further
         assert!(history.undo().is_none());
         assert_eq!(history.undo_depth(), 0);
 
-        // Redo back to 15
         let snap = history.redo().unwrap();
         assert_eq!(snap.recorded_count, 15);
 
-        // Redo back to 25
         let snap = history.redo().unwrap();
         assert_eq!(snap.recorded_count, 25);
 
-        // Can't redo further
         assert!(history.redo().is_none());
         assert_eq!(history.redo_depth(), 0);
     }
@@ -2078,14 +1812,12 @@ mod tests {
         assert!(history.push_snapshot(&s2, "B"));
         assert!(history.push_snapshot(&s3, "C"));
 
-        // Undo to B
         history.undo().unwrap();
         assert_eq!(history.current_index(), Some(1));
 
-        // Save marker should not change current_index
         history.push_save_marker(&s2, Path::new("test.tasrec"), None);
-        assert_eq!(history.current_index(), Some(1)); // still on B
-        assert_eq!(history.len(), 4); // A, B, SaveMarker, C
+        assert_eq!(history.current_index(), Some(1));
+        assert_eq!(history.len(), 4);
         assert_eq!(history.entries()[2].kind, HistoryEntryKind::SaveMarker);
         assert!(!history.entries()[2].can_restore());
     }
@@ -2102,16 +1834,13 @@ mod tests {
         assert!(history.push_snapshot(&s2, "B"));
         assert!(history.push_snapshot(&s3, "C"));
         assert_eq!(history.len(), 3);
-        assert_eq!(history.current_index(), Some(2)); // on C
+        assert_eq!(history.current_index(), Some(2));
 
-        // Undo to B
         history.undo().unwrap();
-        assert_eq!(history.current_index(), Some(1)); // on B
+        assert_eq!(history.current_index(), Some(1));
 
-        // Push D — eviction should happen (capacity=3, will have 4 before eviction)
         assert!(history.push_snapshot(&s4, "D"));
-        assert_eq!(history.len(), 3); // A evicted
-                                      // current_index should be valid and point to D
+        assert_eq!(history.len(), 3);
         let idx = history.current_index().unwrap();
         assert_eq!(history.entries()[idx].label, "D");
     }
@@ -2119,7 +1848,7 @@ mod tests {
     #[test]
     fn history_zero_recorded_count_is_rejected() {
         let mut history = RecordingHistory::new(8);
-        let empty = tas_shared::zeroed_boxed(); // recorded_count = 0
+        let empty = tas_shared::zeroed_boxed();
         assert!(!history.push_snapshot(&empty, "Empty"));
         assert_eq!(history.len(), 0);
     }
@@ -2130,46 +1859,30 @@ mod tests {
         let s1 = state_with_ticks(10);
         assert!(history.push_snapshot(&s1, "A"));
 
-        assert!(history.restore_index(99).is_none()); // out of bounds
-        assert_eq!(history.current_index(), Some(0)); // unchanged
+        assert!(history.restore_index(99).is_none());
+        assert_eq!(history.current_index(), Some(0));
     }
 
     #[test]
     fn history_mixed_workflow_rec_save_undo_load_continue() {
-        // Simulates a real user workflow:
-        // 1. Record 10 ticks
-        // 2. Record 20 ticks
-        // 3. Save file
-        // 4. Undo to 10 ticks
-        // 5. Record 15 ticks (continue)
-        // 6. Load a file
-        // All entries should be preserved.
         let mut history = RecordingHistory::new(32);
         let s10 = state_with_ticks(10);
         let s20 = state_with_ticks(20);
         let s15 = state_with_ticks(15);
         let s_loaded = state_with_ticks(50);
 
-        // Step 1-2: Two recording sessions
         assert!(history.push_snapshot(&s10, "Recorded 0:00.10"));
         assert!(history.push_snapshot(&s20, "Recorded 0:00.20"));
 
-        // Step 3: Save
         history.push_save_marker(&s20, Path::new("run.tasrec"), None);
 
-        // Step 4: Undo to 10 ticks
         let snap = history.undo().unwrap();
         assert_eq!(snap.recorded_count, 10);
 
-        // Step 5: Continue from undo point — appends, doesn't truncate
         assert!(history.push_snapshot(&s15, "Continued from 0:00.10, total 0:00.15"));
 
-        // Step 6: Load a file
         assert!(history.push_loaded_snapshot(&s_loaded, Path::new("other.tasrec"), None));
 
-        // Trace: [s10, s20] → save marker at idx 2 → [s10, s20, SaveMarker]
-        // undo → current=0 → push s15 → [s10, s20, SaveMarker, s15] current=3
-        // push loaded → [s10, s20, SaveMarker, s15, loaded] current=4
         assert_eq!(history.len(), 5);
         assert_eq!(history.entries()[0].label, "Recorded 0:00.10");
         assert_eq!(history.entries()[1].label, "Recorded 0:00.20");
@@ -2181,7 +1894,6 @@ mod tests {
         assert!(history.entries()[4].label.contains("other.tasrec"));
         assert_eq!(history.entries()[4].kind, HistoryEntryKind::LoadSnapshot);
 
-        // Can undo all the way back: s15(3), s20(1), s10(0) = 3 restorable before current(4)
         assert_eq!(history.undo_depth(), 3);
     }
 
@@ -2194,12 +1906,10 @@ mod tests {
         assert!(history.push_snapshot(&s1, "Recording"));
         assert!(history.push_loaded_snapshot(&s_loaded, Path::new("loaded.tasrec"), None));
 
-        // Should be able to undo back to the recording
         assert!(history.undo_depth() > 0);
         let snap = history.undo().unwrap();
         assert_eq!(snap.recorded_count, 10);
 
-        // And redo back to the loaded file
         assert!(history.redo_depth() > 0);
         let snap = history.redo().unwrap();
         assert_eq!(snap.recorded_count, 50);

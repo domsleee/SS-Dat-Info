@@ -1,10 +1,6 @@
-//! Tests for `crate::shortcuts`: in-window keys, global-key edges and the
-//! button rule the keys share.
-
 use super::*;
 use crate::shortcuts::compute_global_key_edges;
 
-/// Run handle_shortcuts with a simulated key press and return actions.
 fn press_key(app: &mut TasApp, key: Key, modifiers: Modifiers) -> Vec<transport::Action> {
     let ctx = egui::Context::default();
     let input = RawInput {
@@ -42,8 +38,6 @@ fn action_has_log(actions: &[transport::Action], needle: &str) -> bool {
         .iter()
         .any(|a| matches!(a, transport::Action::Log(s) if s.contains(needle)))
 }
-
-// ===== Keyboard shortcuts =====
 
 #[test]
 fn shortcut_f9_f10_arm_rec_and_play() {
@@ -104,7 +98,6 @@ fn shortcut_f5_without_pico_logs_not_connected() {
 fn shortcut_ctrl_z_undoes() {
     let mut app = test_app();
     let actions = press_key(&mut app, Key::Z, Modifiers::CTRL);
-    // Must produce Undo action — not just "no panic"
     assert!(
         actions.iter().any(|a| matches!(a, transport::Action::Undo)),
         "Ctrl+Z must produce Undo action, got: {:?}",
@@ -147,8 +140,6 @@ fn shortcut_shift_z_only_redoes() {
     }
 }
 
-// ===== Timeline zoom (keyboard +/-) =====
-
 #[test]
 fn zoom_in_shrinks_window() {
     let mut app = test_app();
@@ -168,29 +159,22 @@ fn zoom_out_grows_window() {
 #[test]
 fn zoom_in_clamps_to_min_window() {
     let mut app = test_app();
-    // 60-tick window is already the minimum; zooming in must not go below.
     app.view.timeline = timeline::TimelineView::chosen(500, 560);
     press_key(&mut app, Key::Plus, Modifiers::NONE);
     assert!(app.view.timeline.end - app.view.timeline.start >= 60);
 }
 
-/// The edge detector fires once per false→true transition, so holding
-/// F9 in-game arms REC once rather than every frame.
 #[test]
 fn global_shortcut_edges_fire_only_on_press() {
     let mut prev = [false; 4];
-    // First call: F9 pressed → edge for slot 0 only.
     let edges = compute_global_key_edges([true, false, false, false], &mut prev);
     assert_eq!(edges, [true, false, false, false]);
     assert_eq!(prev, [true, false, false, false]);
-    // Hold: F9 still pressed → no edge.
     let edges = compute_global_key_edges([true, false, false, false], &mut prev);
     assert_eq!(edges, [false, false, false, false]);
-    // Release: F9 released → no edge (we fire on press, not release).
     let edges = compute_global_key_edges([false, false, false, false], &mut prev);
     assert_eq!(edges, [false, false, false, false]);
     assert_eq!(prev, [false, false, false, false]);
-    // Re-press: F9 pressed again → edge fires.
     let edges = compute_global_key_edges([true, false, false, false], &mut prev);
     assert_eq!(edges, [true, false, false, false]);
 }
@@ -207,7 +191,6 @@ fn shortcuts_follow_the_button_rule() {
     let mut app = idle_in_level_app(100);
     app.conn.shared.as_mut().unwrap().state_mut().mode = TasMode::Rec as u32;
 
-    // F9 during a REC: the button is grey, so the key refuses too.
     let line = only_log(&app.shortcut_arm("Shortcut: F9 REC", TasCommand::ArmRec));
     assert!(
         line.contains("ignored") && line.contains("STOP first"),
@@ -219,7 +202,6 @@ fn shortcuts_follow_the_button_rule() {
     let line = only_log(&app.shortcut_arm("Shortcut: F10 PLAY", TasCommand::ArmPlay));
     assert!(line.contains("nothing is recorded"), "{line}");
 
-    // F12 with a typo in From: refused, the typo stays for the user to see.
     app.conn.shared.as_mut().unwrap().state_mut().recorded_count = 100;
     app.view.continue_from_text = "abc".into();
     app.view.continue_from_frame = 40;
@@ -233,7 +215,6 @@ fn shortcuts_follow_the_button_rule() {
         ("abc", 40)
     );
 
-    // F12 with a frame past the end: clamped, displayed, and armed.
     app.view.continue_from_text = "500".into();
     let actions = app.shortcut_arm("Shortcut: F12 CONT", TasCommand::ArmContinue);
     assert!(matches!(
@@ -252,7 +233,6 @@ fn shortcuts_follow_the_button_rule() {
         ("100", 100)
     );
 
-    // At a menu nothing arms.
     app.conn.cycle_advance_at = std::time::Instant::now() - std::time::Duration::from_secs(5);
     let line = only_log(&app.shortcut_arm("Global F9 (in-game): REC", TasCommand::ArmRec));
     assert!(line.contains("enter a level first"), "{line}");

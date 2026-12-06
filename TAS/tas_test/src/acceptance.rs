@@ -1,13 +1,3 @@
-//! Three-phase acceptance test.
-//!
-//! Phase 1 (BASELINE): REC with NO input — straight run, captures reference path
-//! Phase 2 (RECORD):   REC with Pico steering
-//! Phase 3 (PLAYBACK): PLAY from recorded input — Pico CLOSED before playback
-//!
-//! Checks:
-//!   BASELINE vs RECORD coords must DIFFER (steering changed path)
-//!   RECORD vs PLAYBACK must match (zero drift)
-
 use serde::Serialize;
 
 use crate::drift;
@@ -15,7 +5,6 @@ use crate::gates;
 use crate::harness;
 use crate::patterns;
 
-/// Acceptance verdicts; also the certificate body.
 #[derive(Debug, Serialize)]
 pub struct AcceptanceResult {
     pub baseline_neutral: bool,
@@ -29,8 +18,6 @@ pub struct AcceptanceResult {
     pub max_base_vs_rec_x: f64,
     pub max_play_vs_base_x: f64,
     pub gates_pass: bool,
-    /// Whether PLAY ran through to `rec_count`. A truncated playback makes the
-    /// drift and gate numbers meaningless, so it is part of the verdict.
     pub playback_complete: bool,
     pub rec_gate: u32,
     pub play_gate: u32,
@@ -47,24 +34,13 @@ impl AcceptanceResult {
     }
 }
 
-/// Duration for each test phase (seconds of recording).
 const REC_DURATION_SECS: u64 = 5;
 
-/// Steering pattern for Phase 2.
-///
-/// RIGHT is the calibrated high-impact direction on Forest Easy (the dedicated
-/// steer-impact gate measures roughly ten lateral units over two moving
-/// seconds). The acceptance driver refreshes it before the Pico's 500ms
-/// watchdog, then records a neutral tail so the asynchronous HID key-up is
-/// captured before REC stops.
 const STEER_PATTERN: &str = "R";
 const STEER_HOLD_TICKS: u32 = 450;
 const STEER_RELEASE_TICKS: u32 = 50;
 
-/// Run the full 3-phase acceptance test.
 pub fn run() -> AcceptanceResult {
-    // Fail before launching or changing the game if another controller owns
-    // the Pico, or the configured device is missing.
     if let Err(error) = harness::PicoKeys::open_checked() {
         eprintln!("ACCEPTANCE SETUP FAILED: {error}");
         std::process::exit(1);
@@ -76,7 +52,6 @@ pub fn run() -> AcceptanceResult {
 
     println!("\n=== Three-Phase Acceptance Test ===\n");
 
-    // ---- Phase 1: BASELINE (no input) ----
     println!("--- Phase 1: BASELINE (no steering) ---");
     if !harness::restart_and_stabilize_inprocess(&mut client) {
         eprintln!("ERROR: Game not alive for Phase 1");
@@ -96,13 +71,9 @@ pub fn run() -> AcceptanceResult {
         std::process::exit(1);
     }
 
-    // Capture baseline coords
     let n = baseline_count as usize;
     let baseline_coords: Vec<[f32; 3]> = client.state().rec_coords[..n].to_vec();
 
-    // Phase 1 should be input-free — if anything appears in input_log, the Pico
-    // is stuck in a non-neutral state and the steering verdict will spuriously
-    // pass (both phases see the same input).
     let baseline_neutral = {
         let s = client.state();
         let transitions = crate::drift::count_transitions(&s.input_log, n);
@@ -114,7 +85,6 @@ pub fn run() -> AcceptanceResult {
         transitions == 0 && first_in < 0
     };
 
-    // ---- Phase 2: RECORD (with steering) ----
     println!("\n--- Phase 2: RECORD (with Pico steering) ---");
     if !harness::restart_and_stabilize_inprocess(&mut client) {
         eprintln!("ERROR: Game not alive for Phase 2");
@@ -128,7 +98,6 @@ pub fn run() -> AcceptanceResult {
     if !harness::drive_or_stop(&mut client, &steps) {
         std::process::exit(1);
     }
-    // Let the release be recorded.
     std::thread::sleep(std::time::Duration::from_millis(
         STEER_RELEASE_TICKS as u64 * 10,
     ));
@@ -142,7 +111,6 @@ pub fn run() -> AcceptanceResult {
         std::process::exit(1);
     }
 
-    // Capture steered coords
     let n_rec = rec_count as usize;
     let rec_coords: Vec<[f32; 3]> = client.state().rec_coords[..n_rec].to_vec();
 
@@ -152,7 +120,6 @@ pub fn run() -> AcceptanceResult {
         rec_start[0], rec_start[1], rec_start[2]
     );
 
-    // ---- Phase 3: PLAYBACK ----
     println!("\n--- Phase 3: PLAYBACK ---");
     let alignment = harness::restart_play_aligned_inprocess(&mut client);
     let (rec_gate, play_gate) = alignment.unwrap_or((0, 0));
@@ -163,23 +130,17 @@ pub fn run() -> AcceptanceResult {
         eprintln!("WARNING: Playback did not complete normally");
     }
 
-    // ---- Compute verdicts ----
     let state = client.state();
     harness::print_results(&client);
 
-    // Steering verdict: BASELINE vs RECORD must differ by more than 1.0 in 3D
-    // distance. At the F5 spawn the track is steeply downhill, so L/R steering
-    // shows up in Y/Z before it shows in X.
     let compare_count = baseline_count.min(rec_count) as usize;
     let max_base_vs_rec_x = max_distance(&baseline_coords[..compare_count], &rec_coords);
     let steering = max_base_vs_rec_x > 1.0;
 
-    // Replay steered verdict: PLAY vs BASELINE must differ the same way.
     let play_compare = baseline_count.min(state.playback_pos) as usize;
     let max_play_vs_base_x = max_distance(&baseline_coords[..play_compare], &state.play_coords);
     let replay_steered = max_play_vs_base_x > 1.0;
 
-    // Zero drift: equal offsets from the independently observed gates.
     let compared = state
         .playback_pos
         .saturating_sub(play_gate)
@@ -194,7 +155,6 @@ pub fn run() -> AcceptanceResult {
     );
     let zero_drift = drift_result.is_zero();
 
-    // 4-gate assessment
     let assessment = gates::run_gates(state, rec_count, rec_gate, play_gate);
     assessment.print_summary();
 
@@ -242,7 +202,6 @@ pub fn run() -> AcceptanceResult {
     result
 }
 
-/// Largest 3D distance between corresponding samples of two traces.
 fn max_distance(a: &[[f32; 3]], b: &[[f32; 3]]) -> f64 {
     a.iter()
         .zip(b)

@@ -1,41 +1,16 @@
-//! Level codes (`FE` = Forest Easy, `AM` = Alpine Medium, `PE` = Practice)
-//! and the `<code>-<race time>` default recording name built from them.
-
-/// The live track code (e.g. `"FE"`), or `None` when the game has not (yet)
-/// identified the level.
-///
-/// The only sanctioned way for the UI to ask "which track are we on". Reading
-/// `state.level_id` directly is a bug: across a level change that word still
-/// holds the previous track until the scan catches up, so a raw read names the
-/// level you just left (wrong save folder, wrong start-line geometry).
 pub fn resolved_level_code(state: &tas_shared::TasSharedState) -> Option<&'static str> {
     tas_shared::resolved_level_id(state).and_then(tas_shared::level::code_from_id)
 }
 
-/// Which track a recording being SAVED belongs to.
-///
-/// Not the same question as "which track are we on": the engine stops its cycle
-/// for its own post-run "Save attack player?" dialog, and a frozen cycle means
-/// the level reads UNKNOWN — exactly when the user reaches for Save. A recording
-/// belongs to the track it was RECORDED on, so fall back to the last track we
-/// were confidently on. `live` still wins when we have it.
 pub fn level_for_save<'a>(live: Option<&'a str>, last_known: Option<&'a str>) -> Option<&'a str> {
     live.or(last_known)
 }
 
-/// The in-race duration of a recording, in centiseconds (= ticks, since the
-/// game runs at exactly 100 ticks/s). Measured from the gate (`first_moving`,
-/// when the character leaves spawn) to the end of the recording. Returns
-/// `None` if the recording never leaves spawn.
 pub fn race_centiseconds(rec_coords: &[[f32; 3]], recorded_count: u32) -> Option<u32> {
     let gate = tas_shared::align::detect_first_moving(rec_coords, recorded_count)?;
     Some(recorded_count.saturating_sub(gate))
 }
 
-/// Default file name for the Save dialog: `<code>-<time>` e.g.
-/// `FE-5876.tasrec`. Time-only when the level is unknown (`5876.tasrec`), and
-/// a timestamp when there is no race time either (an empty or unmoved
-/// recording).
 pub fn default_recording_name(level: Option<&str>, race_cs: Option<u32>) -> String {
     match (level, race_cs) {
         (Some(code), Some(cs)) => format!("{}-{}.tasrec", code, cs),
@@ -50,7 +25,6 @@ mod tests {
 
     #[test]
     fn race_centiseconds_measures_from_gate() {
-        // 3 stationary spawn frames, then it moves at index 3; recorded 100.
         let mut coords = vec![[1.0f32, 2.0, 3.0]; 100];
         for c in coords.iter_mut().skip(3) {
             c[0] = 9.0;
@@ -72,8 +46,6 @@ mod tests {
         );
     }
 
-    /// The post-run dialog freezes the cycle and the live level goes unknown
-    /// right when the user clicks Save; the recording must keep its track.
     #[test]
     fn save_level_survives_the_post_run_dialog() {
         assert_eq!(level_for_save(None, Some("FM")), Some("FM"));

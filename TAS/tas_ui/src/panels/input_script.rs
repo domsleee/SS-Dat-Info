@@ -1,28 +1,5 @@
-//! Conversion core for input editing: `input_log` bitmask buffer <-> a flat
-//! list of held inputs (`InputEvent`) <-> a frame-based, TMInterface-style
-//! text script.
-//!
-//! This module is pure (no egui, no shared memory) so it can be unit-tested
-//! in isolation. The UI layers (timeline drag-edit, the `.tas` text file)
-//! both funnel through `InputEvent` as the single source of truth.
-//!
-//! Text format mirrors TMInterface grammar but is **frame-based** (ticks),
-//! not timer-relative seconds — SSB allows inputs before the run timer
-//! starts, which would force negative timestamps in a timer-relative scheme.
-//! 100 ticks per second.
-//!
-//! ```text
-//! # units = ticks/frames (100 per second)
-//! # timer starts @ tick 900 (T=0); lower ticks run BEFORE the timer
-//!
-//! 324-372 press left
-//! 473-727 press up
-//! ```
-
 use tas_shared::input_bits::ALL;
 
-/// One held input: `bit` is active over the half-open tick range
-/// `[start, end)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputEvent {
     pub bit: u8,
@@ -30,8 +7,6 @@ pub struct InputEvent {
     pub end: u32,
 }
 
-/// A line we couldn't parse. Surfaced to the user (count + first reason)
-/// rather than silently dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     pub line: usize,
@@ -39,7 +14,6 @@ pub struct ParseError {
     pub reason: String,
 }
 
-/// TMInterface-style `press <keyword>`: the key's name, lower-cased.
 fn keyword(bit: u8) -> Option<String> {
     ALL.iter()
         .find(|(b, ..)| *b == bit)
@@ -56,8 +30,6 @@ fn key_mask() -> u8 {
     ALL.iter().fold(0u8, |m, (b, ..)| m | b)
 }
 
-/// Decode an `input_log` buffer into run-length `InputEvent`s, one run per
-/// contiguous hold of each key. Sorted by (start, bit).
 pub fn runs_from_log(log: &[u8], recorded_count: u32) -> Vec<InputEvent> {
     let n = (recorded_count as usize).min(log.len());
     let mut out = Vec::new();
@@ -90,9 +62,6 @@ pub fn runs_from_log(log: &[u8], recorded_count: u32) -> Vec<InputEvent> {
     out
 }
 
-/// Rewrite the key bits of `log` over `[0, recorded_count)` from `events`.
-/// Only the six input bits are touched; any other bits in a byte are
-/// preserved. Ranges are clamped to `recorded_count`.
 pub fn apply_events_to_log(log: &mut [u8], recorded_count: u32, events: &[InputEvent]) {
     let n = (recorded_count as usize).min(log.len());
     let mask = key_mask();
@@ -108,9 +77,6 @@ pub fn apply_events_to_log(log: &mut [u8], recorded_count: u32, events: &[InputE
     }
 }
 
-/// Serialize events to the frame-based text script. `timer_start` is the
-/// tick of T=0 (from `detect_first_moving`); inputs before it get a
-/// `# pre-timer` tag for readability.
 pub fn events_to_script(events: &[InputEvent], timer_start: u32) -> String {
     let mut evs = events.to_vec();
     evs.sort_by(|a, b| a.start.cmp(&b.start).then(a.bit.cmp(&b.bit)));
@@ -135,9 +101,6 @@ pub fn events_to_script(events: &[InputEvent], timer_start: u32) -> String {
     s
 }
 
-/// Parse the text script. Returns the valid events plus a list of lines that
-/// failed (so the UI can show "N line(s) ignored"). Comments start with `#`;
-/// blank lines are skipped.
 pub fn parse_script(text: &str) -> (Vec<InputEvent>, Vec<ParseError>) {
     let mut events = Vec::new();
     let mut errors = Vec::new();
@@ -158,7 +121,6 @@ pub fn parse_script(text: &str) -> (Vec<InputEvent>, Vec<ParseError>) {
     (events, errors)
 }
 
-/// Parse a single `<start>-<end> press <key>` line (comment already stripped).
 fn parse_line(line: &str) -> Result<InputEvent, String> {
     let mut it = line.split_whitespace();
     let range = it.next().ok_or("empty line")?;
@@ -229,7 +191,6 @@ mod tests {
 
     #[test]
     fn run_to_recorded_count_when_held_to_end() {
-        // A hold that never releases closes at recorded_count, not buffer len.
         let events = vec![InputEvent {
             bit: DOWN,
             start: 8,
@@ -251,7 +212,7 @@ mod tests {
     #[test]
     fn apply_only_touches_key_bits_and_clamps() {
         let mut log = vec![0u8; 10];
-        log[0] = 0x80; // a non-input bit we must preserve
+        log[0] = 0x80;
         apply_events_to_log(
             &mut log,
             10,
@@ -261,8 +222,8 @@ mod tests {
                 end: 100,
             }],
         );
-        assert_eq!(log[0], 0x80 | LEFT); // preserved + set
-        assert_eq!(log[9], LEFT); // clamped to recorded_count, still set
+        assert_eq!(log[0], 0x80 | LEFT);
+        assert_eq!(log[9], LEFT);
     }
 
     #[test]
@@ -272,12 +233,12 @@ mod tests {
                 bit: LEFT,
                 start: 100,
                 end: 200,
-            }, // before T=0
+            },
             InputEvent {
                 bit: UP,
                 start: 950,
                 end: 1000,
-            }, // after T=0
+            },
         ];
         let s = events_to_script(&events, 900);
         assert!(s.contains("100-200 press left   # pre-timer"));
@@ -313,8 +274,8 @@ mod tests {
     fn parse_collects_bad_lines() {
         let text = "10-20 press left\ngarbage here\n30-25 press up\n50-60 press flip\n# comment\n";
         let (events, errs) = parse_script(text);
-        assert_eq!(events.len(), 1); // only the first line is valid
-        assert_eq!(errs.len(), 3); // garbage, end<=start, unknown key
+        assert_eq!(events.len(), 1);
+        assert_eq!(errs.len(), 3);
         assert_eq!(errs[0].line, 2);
         assert!(errs[1].reason.contains("greater than start"));
         assert!(errs[2].reason.contains("unknown key"));

@@ -7,5 +7,4 @@ description = "TAS_Helper.dll shared-memory protocol (TasSharedState, seqlocked 
 [dependencies]
 
 [features]
-# Unnamed private mappings for other crates' unit tests (tas_ui): never the game's section.
 test-mapping = []

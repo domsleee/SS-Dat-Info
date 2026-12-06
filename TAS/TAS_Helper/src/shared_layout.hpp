@@ -1,9 +1,4 @@
 #pragma once
-// Wire-layout pins for shared_state.hpp: every field's type and fixed offset,
-// checked at compile time. tests/test_shared_layout.cpp prints the manifest
-// from these lists and compares it with tas_shared/shared_layout.txt, which
-// the Rust pins (tas_shared/src/layout.rs) are checked against too. On any
-// change: bump TAS_SHARED_VERSION and update all three.
 #include <cstddef>
 #include <type_traits>
 

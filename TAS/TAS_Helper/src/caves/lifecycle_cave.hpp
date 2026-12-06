@@ -9,15 +9,6 @@
 #include "owner_cave.hpp"
 #include "../fpu_safe_hook.hpp"
 
-// The race lifecycle hooks (DESIGN.md "The race lifecycle"), all on the game
-// thread:
-//
-//   LAUNCH  Supreme.exe+0x25BD7 - the race loop has entered the level and set
-//           the game mode; the race is about to run.
-//   STOP    Supreme_Game+0x1408F0 (Supreme::Stop) - the race is being left,
-//           while the level still exists.
-//   PUMP    Supreme.exe+0x55920 - the message pump. Runs in every state,
-//           including menus and dialogs where Supreme::Cycle does not.
 namespace lifecycle {
 
 inline TasSharedState* g_state = nullptr;
@@ -25,8 +16,6 @@ inline SafetyHookMid g_launchHook{};
 inline SafetyHookMid g_stopHook{};
 inline SafetyHookMid g_pumpHook{};
 
-// Injected into a race already running: no LAUNCH will come for it, so the
-// first Supreme::Cycle tick after install identifies it once.
 inline bool g_sawLaunch = false;
 inline uint32_t g_frameAtInstall = 0;
 inline uint32_t g_frameAtLastIdentify = 0;
@@ -51,7 +40,6 @@ static void OnStop(SafetyHookContext&) {
 static void OnPump(SafetyHookContext&) {
     auto* s = g_state;
     if (!s) return;
-    // First: a gone owner's pending command must not run.
     owner::Process(s);
     ProcessFrozenCommands(s);
     if (!g_sawLaunch && s->frame_count != g_frameAtInstall) {
@@ -60,7 +48,6 @@ static void OnPump(SafetyHookContext&) {
         s->game_in_game = 1;
         g_refreshStamps = REFRESH_STAMP_TICKS;
     }
-    // The setup object may lag the launch, so retry identification.
     if (s->game_in_game && s->frame_count != g_frameAtLastIdentify) {
         g_frameAtLastIdentify = s->frame_count;
         levelcontext::RetryIfUnresolved(s);
@@ -93,4 +80,4 @@ inline void Uninstall() {
     g_state = nullptr;
 }
 
-}  // namespace lifecycle
+}

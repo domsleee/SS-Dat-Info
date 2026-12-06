@@ -8,16 +8,8 @@
 #include "menu_cave.hpp"
 #include <safetyhook.hpp>
 
-// The key-handler cave: inline hooks on HMG+3940 (keyDown) and HMG+3980 (keyUp).
-// During PLAY and a CONT, real key events are blocked (input_gate.hpp) so only
-// the cycle cave drives the keys. REC lets the six recorded keys through and
-// records the result; other keys stay blocked, as they would not be in the take.
-// The handlers are __thiscall with 3 stack args (ret 000C); the __fastcall
-// detours take a dummy EDX.
-
 inline TasSharedState* g_keyHandlerCaveState = nullptr;
 
-// Shared with the observer cave; see IsMenuPause.
 inline bool MenuPauseNow() {
     const uint64_t last_menu = menustate::g_lastExecuteMs;
     return IsMenuPause(GetTickCount() - g_lastCycleMs, last_menu != 0,
@@ -34,8 +26,6 @@ inline void UninstallKeyHandlerCave() {
     g_keyHandlerCaveState = nullptr;
 }
 
-// True (and counted) when a real key event for `vk` must not reach the game.
-// Releases are gated too, so a blocked press never gets an unbalanced up.
 static bool BlockReal(uint32_t vk, bool release) {
     auto* s = g_keyHandlerCaveState;
     if (!s || !ShouldBlockRealInput({
@@ -53,7 +43,6 @@ static bool BlockReal(uint32_t vk, bool release) {
     return true;
 }
 
-// a1 = Win32 VK (wParam), a3 = Kernel::Time.hi of the event stamp.
 void __fastcall KeyDown_Detour(void* ecx, void* edx, uint32_t a1, uint32_t a2, uint32_t a3) {
     if (!BlockReal(a1, false)) keyDownHook.thiscall<void>(ecx, a1, a2, a3);
 }
@@ -82,7 +71,6 @@ bool InstallKeyHandlerCave(GameAddresses& addr, TasSharedState* state) {
     keyUpHook = safetyhook::create_inline(addr.key_up_site, KeyUp_Detour);
     if (!keyUpHook) {
         Log("Key-handler cave: SafetyHook create_inline FAILED on keyUp (+3980)");
-        // All or none: keyDown hooked without keyUp would leave keys stuck.
         UninstallKeyHandlerCave();
         return false;
     }

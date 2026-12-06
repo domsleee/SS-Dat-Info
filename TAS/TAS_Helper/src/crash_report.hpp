@@ -4,24 +4,16 @@
 #include "shared_state.hpp"
 #include "crash_record.hpp"
 
-// Crash record (DESIGN.md "Crashes"). Calls into game code are not guarded:
-// a fault there crashes the game, and the UI says where. Nothing here
-// allocates, formats or takes a lock once installed, because it runs inside a
-// faulting process.
 namespace crash {
 
 inline TasSharedState* g_state = nullptr;
 inline PVOID g_vectored = nullptr;
 inline LPTOP_LEVEL_EXCEPTION_FILTER g_previousFilter = nullptr;
 
-// Loaded modules, refreshed from the pump into the spare buffer and published
-// by flipping the index, so a fault never reads a half-written table.
 inline crashrecord::ModuleTable g_modules[2];
 inline volatile LONG g_liveModules = 0;
 inline ULONGLONG g_lastRefreshMs = 0;
 
-// The DLL call into game code in flight, for the crash record. Not usable in a
-// function that also holds a __try (MSVC forbids unwinding objects there).
 class ScopedGameCall {
 public:
     explicit ScopedGameCall(uint32_t call) {
@@ -55,12 +47,10 @@ static void Record(const EXCEPTION_RECORD* er) {
     for (uint32_t k = 0; k < TAS_CRASH_MODULE_MAX; k++) {
         s->crash_module[k] = i >= 0 ? table.entries[i].name[k] : '\0';
     }
-    MemoryBarrier();  // the record is complete before the sequence moves
+    MemoryBarrier();
     InterlockedIncrement((volatile LONG*)&s->crash_seq);
 }
 
-// First chance, so it sees a fault inside a game call even when the game's own
-// handler then catches it and shows its kernel-error dialog.
 static LONG CALLBACK OnVectoredException(EXCEPTION_POINTERS* ep) {
     auto* s = g_state;
     if (s && s->game_call != TAS_GAME_CALL_NONE &&
@@ -71,7 +61,6 @@ static LONG CALLBACK OnVectoredException(EXCEPTION_POINTERS* ep) {
 }
 
 static LONG WINAPI OnUnhandledException(EXCEPTION_POINTERS* ep) {
-    // A fault inside a game call is already recorded.
     if (g_state && g_state->game_call == TAS_GAME_CALL_NONE) Record(ep->ExceptionRecord);
     return g_previousFilter ? g_previousFilter(ep) : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -106,8 +95,6 @@ inline void Install(TasSharedState* s) {
     g_previousFilter = SetUnhandledExceptionFilter(&OnUnhandledException);
 }
 
-// Pump: keep the module table current and the filter installed (the game or
-// its runtime may install its own later; ours then chains to it).
 inline void Maintain() {
     if (!g_state) return;
     const ULONGLONG now = GetTickCount64();
@@ -119,7 +106,6 @@ inline void Maintain() {
     if (current != &OnUnhandledException) g_previousFilter = current;
 }
 
-// DllMain, process detach from ExitProcess: the game closed normally.
 inline void MarkCleanExit() {
     if (g_state) g_state->game_exit_clean = 1;
 }
@@ -131,4 +117,4 @@ inline void Uninstall() {
     g_state = nullptr;
 }
 
-}  // namespace crash
+}

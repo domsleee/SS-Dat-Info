@@ -1,16 +1,8 @@
-//! In-process restart stress: fire many F5 restarts in one game session and
-//! time each one. The DLL holds F5 until the game's own restart has rebuilt
-//! the level, so every restart must complete; a slow or missing one is a
-//! regression in that handshake. About a third of a second per restart, so a
-//! few hundred run in the time of a handful of game relaunches.
-
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::harness;
 
-/// Waits between restarts, cycled, so restarts land in the countdown, just
-/// after the start and well into the run.
 const SETTLE_MS: &[u64] = &[50, 400, 1500, 3000];
 
 pub fn run(count: u32) -> bool {

@@ -1,6 +1,3 @@
-// Unit tests for crash_record.hpp: which exceptions are faults, and resolving a
-// fault address to module + offset. Pure logic, no Windows/hook deps.
-
 #include "../crash_record.hpp"
 #include "check.hpp"
 #include <cstring>

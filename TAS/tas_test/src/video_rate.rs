@@ -1,34 +1,13 @@
-//! `tas_test video-rate [secs] [--at X Y]`: how fast the game's picture
-//! ADVANCES, measured from outside the process.
-//!
-//! Shared-memory counters only exist once the DLL is injected, so they can
-//! measure the suspect and never the control. This grabs a small region of the
-//! game window as fast as Windows allows, hashes the pixels and timestamps
-//! every change; distinct images per second is the rate at which new frames
-//! reach the screen, with or without TAS loaded.
-//!
-//! The sampler is not free, so a true rate above the sampling rate is
-//! undercounted; the sampling rate is printed next to the result for that
-//! reason. Intervals are reported as percentiles because a limiter at the
-//! wrong timer resolution shifts the whole distribution while a stutter only
-//! grows the tail.
-
 use std::time::{Duration, Instant};
 
 use crate::win32::{self, BitmapInfo, BitmapInfoHeader, Handle, Rect};
 
-/// Sample patch: small enough that a grab costs well under a millisecond, big
-/// enough that a frame change is guaranteed to touch it.
 const PATCH_W: i32 = 192;
 const PATCH_H: i32 = 144;
 
-/// Bring the game to the front and return its rect. The game does not render
-/// in the background (its window composites blank), so an unfocused
-/// measurement reads "0 distinct frames".
 fn focus_game_and_rect() -> Option<Rect> {
     let hwnd = win32::find_game_window()?;
     let focused = win32::bring_to_front(hwnd);
-    // Give the game a beat to repaint once it is frontmost.
     std::thread::sleep(Duration::from_millis(900));
     if !focused {
         eprintln!(
@@ -39,7 +18,6 @@ fn focus_game_and_rect() -> Option<Rect> {
     win32::window_rect(hwnd)
 }
 
-/// A reusable GDI capture surface, so probing many patches costs one setup.
 struct Grabber {
     screen: Handle,
     mem: Handle,
@@ -65,7 +43,7 @@ impl Grabber {
                     header: BitmapInfoHeader {
                         size: std::mem::size_of::<BitmapInfoHeader>() as u32,
                         width: PATCH_W,
-                        height: -PATCH_H, // top-down; only consistency matters
+                        height: -PATCH_H,
                         planes: 1,
                         bit_count: 32,
                         compression: 0,
@@ -120,9 +98,6 @@ impl Drop for Grabber {
     }
 }
 
-/// Probe a grid over the window and return the origin of the patch that
-/// changes most: where the video actually is, not where it was assumed to be
-/// (on the Arcade menu the centre lands on static buttons).
 fn pick_liveliest_patch(g: &mut Grabber, r: &Rect) -> (i32, i32) {
     const COLS: i32 = 5;
     const ROWS: i32 = 4;
@@ -135,7 +110,6 @@ fn pick_liveliest_patch(g: &mut Grabber, r: &Rect) -> (i32, i32) {
 
     for row in 0..ROWS {
         for col in 0..COLS {
-            // Spread patch CENTRES evenly, then clamp so none hangs off-window.
             let cx = r.left + (w * (2 * col + 1)) / (2 * COLS) - PATCH_W / 2;
             let cy = r.top + (h * (2 * row + 1)) / (2 * ROWS) - PATCH_H / 2;
             let cx = cx.clamp(r.left, r.right - PATCH_W);
@@ -176,9 +150,6 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
-/// `region` is the top-left of the patch to sample; `None` auto-picks the
-/// liveliest patch. An explicit region wins because "liveliest" is not always
-/// the thing you mean (the animated logo strip beats the background video).
 pub fn run(secs: Option<u64>, region: Option<(i32, i32)>) -> bool {
     let observe = Duration::from_secs(secs.unwrap_or(6).max(1));
 
@@ -211,8 +182,6 @@ pub fn run(secs: Option<u64>, region: Option<(i32, i32)>) -> bool {
         observe
     );
     let shm = tas_shared::TasSharedMemoryClient::open().ok();
-    // The game's own tick/frame counters answer whether the TICK SOURCE runs
-    // fast, where the screen metric only shows the consequence.
     let ticks_before = shm.as_ref().map(|c| c.state().tick_count);
     let frames_before = shm.as_ref().map(|c| c.state().frame_count);
 
@@ -233,7 +202,6 @@ pub fn run(secs: Option<u64>, region: Option<(i32, i32)>) -> bool {
 
     let elapsed = observe.as_secs_f64();
     let sample_hz = samples as f64 / elapsed;
-    // The first "change" is just the first sample, not an observed transition.
     let transitions = changes.len().saturating_sub(1);
     let change_hz = transitions as f64 / elapsed;
 

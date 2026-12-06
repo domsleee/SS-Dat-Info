@@ -1,7 +1,3 @@
-//! Queueing a transport request and handling how its cycle ends: the app
-//! side of `transport_runtime`, which touches the session, the editor and
-//! the take too.
-
 use eframe::egui;
 use tas_shared::TasCommand;
 
@@ -16,8 +12,6 @@ impl TasApp {
         self.transport.cancel(self.conn.shared.as_mut());
     }
 
-    /// Save both trajectories over the watcher window, gate-aligned, with the
-    /// physics stamps, so a divergence can be diagnosed after the fact.
     fn save_divergence_report(&mut self, reason: &str) {
         let rec_gate = self.recording_gate();
         let Some(shared) = self.conn.shared.as_ref() else {
@@ -61,7 +55,6 @@ impl TasApp {
         }
     }
 
-    /// The take's gate, or 0 with no game connected.
     fn recording_gate(&self) -> u32 {
         self.conn
             .shared
@@ -70,9 +63,6 @@ impl TasApp {
     }
 
     pub(crate) fn queue_restart_then(&mut self, command: TasCommand) {
-        // A different request replaces the cycle in flight (a 1x PLAY is
-        // watched for its first ~10 s); cancelling first keeps the two from
-        // sharing the command slot. The same request again is a double tap.
         match self.transport.running_command() {
             Some(running) if running == command => {
                 self.log_lines
@@ -86,8 +76,6 @@ impl TasApp {
             }
             None => {}
         }
-        // A native file dialog can block UI updates for seconds while the game
-        // keeps running, so refresh the heartbeat before the menu gate.
         self.check_game_health();
         let state = self.conn.shared.as_ref().map(|s| s.state());
         let request = ArmRequest {
@@ -123,7 +111,6 @@ impl TasApp {
                 Some(StartContext::Rec)
             }
         };
-        // Only a finish from here on can stop the take this cycle records.
         self.session.expect(pending, self.conn.live_finish_seq());
         self.transport.start(
             request,
@@ -134,9 +121,6 @@ impl TasApp {
         );
     }
 
-    /// Advance the in-flight transport cycle and handle how it ended. The
-    /// transitions live in tas_shared::transport, shared with the tas_test
-    /// harness.
     pub(crate) fn step_cycle(&mut self, ctx: &egui::Context) {
         let event = self.transport.step(
             self.conn.shared.as_mut(),
@@ -148,9 +132,6 @@ impl TasApp {
             Some(CycleEvent::Yielded) => ctx.request_repaint(),
             Some(CycleEvent::Stalled) => {
                 if let Some(shared) = self.conn.shared.as_mut() {
-                    // Straight to the DLL, as the controller does for its own
-                    // abort; abort_cycle covers the rest of
-                    // send_action_command's cleanup.
                     shared.send_command(TasCommand::Stop);
                 }
                 self.abort_cycle();
@@ -164,24 +145,19 @@ impl TasApp {
         }
     }
 
-    /// Tear down a cycle that will not complete: restore the speed, drop the
-    /// controller and release the input block.
     fn abort_cycle(&mut self) {
         self.transport
             .restore_speed_after_abort(self.conn.shared.as_mut());
         self.reset_continue_runtime_state();
     }
 
-    /// Emit one diagnostic line at the CONT splice: where the recording
-    /// actually resumed (the requested splice tick), how many attempts it
-    /// took, and whether the prefix was watched.
     pub(crate) fn log_cont_resume_summary(&mut self) {
         use tas_shared::transport::CompletedVia;
         let Some(session) = self.session.active else {
             return;
         };
         if session.kind != RecordingSessionKind::Continue {
-            return; // plain REC has no resume to report
+            return;
         }
         let (attempts, via) = self
             .transport
@@ -201,9 +177,6 @@ impl TasApp {
         ));
     }
 
-    /// The menu gate, on the host clock: see [`GameConnection::arming_allowed`].
-    ///
-    /// [`GameConnection::arming_allowed`]: crate::game_connection::GameConnection::arming_allowed
     pub(crate) fn arming_allowed(&self) -> bool {
         self.conn.arming_allowed(self.host.now())
     }

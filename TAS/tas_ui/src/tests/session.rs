@@ -1,18 +1,12 @@
-//! Tests for `crate::session`: session start/finalize and the checkpoint rule.
-
 use super::*;
 use crate::history_runtime::checkpoint_clear_decision;
 
 #[test]
 fn checkpoint_survives_missing_or_failed_history() {
-    // Durable flush authorizes deletion with no notice.
     assert_eq!(checkpoint_clear_decision(Some(Ok(()))), (true, None));
-    // A failed flush keeps the checkpoint and says so.
     let (durable, notice) = checkpoint_clear_decision(Some(Err("disk full".into())));
     assert!(!durable);
     assert!(notice.unwrap().contains("keeping recovery checkpoint"));
-    // A missing writer is NOT durability: the checkpoint files are the
-    // only copy, so they stay, with an actionable notice.
     let (durable, notice) = checkpoint_clear_decision(None);
     assert!(!durable);
     assert!(notice.unwrap().contains("store unavailable"));
@@ -97,9 +91,6 @@ fn play_stop_noop_does_not_push_history_entry() {
     assert_eq!(app.history.list.len(), 0);
 }
 
-/// A cycle can be queued in the frame the DLL ended a REC that the UI has
-/// not finalized yet: the next frame still saves that take, and the queued
-/// CONT still records as a CONT.
 #[test]
 fn a_cycle_queued_before_a_rec_is_finalized_keeps_both() {
     let mut app = idle_in_level_app(100);

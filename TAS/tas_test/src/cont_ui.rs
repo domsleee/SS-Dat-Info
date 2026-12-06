@@ -1,6 +1,3 @@
-//! Live F12 regression through the deployed UI, with real Pico LEFT taps.
-//! CONT always goes through F12. Shared-memory commands are only used for setup
-//! and emergency STOP after the owned UI has exited.
 use std::{
     io::{Read, Seek, SeekFrom},
     path::PathBuf,
@@ -37,7 +34,6 @@ fn options(args: &[String]) -> Result<Options, String> {
     Ok(result)
 }
 
-// The same original history capture used by the offline banner regression.
 const ORIGINAL_RECORDING: &[u8] =
     include_bytes!("../../tas_ui/src/tests/data/cont-splice-4500/recording.tasrec");
 
@@ -48,9 +44,6 @@ fn original_recording_file() -> Vec<u8> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default();
-    // History blobs have no file metadata. Add the normal file envelope using
-    // the test's standard injection configuration, without inventing a rider
-    // or renderer stamp. Copy the captured inputs and XYZ bytes verbatim.
     let metadata = serde_json::to_vec(&serde_json::json!({
         "version": 1, "recorded_count": count, "inject_mode": 6,
         "force_fixed_tick": 0, "force_direct": 2, "input_source": 0,
@@ -112,7 +105,6 @@ fn new_log(path: &std::path::Path, offset: u64) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(|e| e.to_string())?;
-    // A concurrently appended last line is not a complete verdict yet.
     if let Some(end) = text.rfind('\n') {
         text.truncate(end + 1);
     } else {
@@ -127,7 +119,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     live::run(&config)
 }
 
-/// F12 with From at 0 records a fresh take: there is nothing to replay.
 pub fn run_from_zero() -> Result<(), String> {
     let mut config = options(&[])?;
     config.splice = 0;
@@ -135,12 +126,9 @@ pub fn run_from_zero() -> Result<(), String> {
     live::run_from_zero(&config)
 }
 
-/// The deployed UI stops a REC at the game's finish by itself: F12 CONTs
-/// FE-decent-done from 150 ticks before its finish line and records over it.
 pub fn run_finish() -> Result<(), String> {
     let mut config = options(&[])?;
     config.recording = Some(crate::harness::fixture_path("FE-decent-done.tasrec")?);
-    // The fixture's finish is at recorded tick 6498 (finish-line).
     config.splice = 6348;
     let _ui = live::prepare(&mut config)?;
     live::run_finish(&config)
@@ -161,8 +149,6 @@ mod live {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
-            // If focus was lost, StopOnExit could not safely send F11. With
-            // our UI gone, no controller can re-arm while we stop the game.
             if let Ok(mut client) = TasSharedMemoryClient::open() {
                 if client.mode_volatile() != TasMode::Off as u32 || !client.command_idle() {
                     crate::harness::stop(&mut client);
@@ -241,8 +227,6 @@ mod live {
     fn press(key: u8) {
         win32::tap_key(key, Duration::from_millis(100));
     }
-    /// A trial's timeline of key writes and LEFT samples with the game focus
-    /// and TAS state at each sample, dumped when a transition goes missing.
     struct Trace<'a> {
         client: &'a TasSharedMemoryClient,
         game: win32::Hwnd,
@@ -262,7 +246,6 @@ mod live {
         }
         fn note(&mut self, event: &str) {
             let ms = self.start.elapsed().as_secs_f64() * 1000.0;
-            // Bounded: a 3 s trial writes ~150 lines.
             if self.lines.len() < 2000 {
                 self.lines.push(format!("{ms:8.1} ms  {event}"));
             }
@@ -309,8 +292,6 @@ mod live {
         }
         Ok(())
     }
-    /// Focus the game with both windows alive; returns them and the UI log's
-    /// current length, where this trial's lines begin.
     fn begin(config: &Options) -> Result<([win32::Hwnd; 2], u64), String> {
         let windows = game_and_ui_windows()?;
         win32::bring_to_front(windows[0]);
@@ -349,7 +330,7 @@ mod live {
         thread::sleep(Duration::from_millis(500));
         let grown = client.recorded_count_volatile();
         let text = new_log(&config.log, offset)?;
-        drop(stop); // F11 through the UI.
+        drop(stop);
         if grown <= recorded {
             return Err(format!(
                 "the fresh take is not growing ({recorded} -> {grown})"
@@ -374,7 +355,6 @@ mod live {
         let (windows, offset) = begin(config)?;
         let stop = StopOnExit(windows[0]);
         press(win32::VK_F12);
-        // CONT, the splice, then the UI's own stop at the finish.
         let start = Instant::now();
         let mut saw_rec = false;
         loop {
@@ -409,7 +389,6 @@ mod live {
                 finish.tick
             ));
         }
-        // The UI stops within a few frames of seeing the finish.
         if recorded <= finish.tick || recorded > finish.tick + 100 {
             return Err(format!(
                 "the take ends at {recorded}, not just after the finish at {}",
@@ -435,7 +414,6 @@ mod live {
     }
 
     pub(super) fn run(config: &Options) -> Result<(), String> {
-        // Setup is complete; the child UI is now the controller under test.
         let client = TasSharedMemoryClient::open()?;
         if client.mode_volatile() != TasMode::Off as u32
             || !client.command_idle()
@@ -466,7 +444,7 @@ mod live {
             let stop = StopOnExit(windows[0]);
             let mut trace = Trace::new(&client, windows[0]);
             trace.note("F12 down");
-            press(win32::VK_F12); // Actual UI F12 shortcut; never ArmContinue from this process.
+            press(win32::VK_F12);
             trace.note("F12 up");
             let start = Instant::now();
             let mut late_keys = 0;
@@ -483,8 +461,6 @@ mod live {
                     if trace.sample() == down {
                         continue;
                     }
-                    // Keep the requested state and watch, without resending:
-                    // a late key and a lost one must stay distinguishable.
                     let edge = if down { "press" } else { "release" };
                     while written.elapsed() < Duration::from_millis(250) {
                         thread::sleep(Duration::from_millis(5));
@@ -520,7 +496,7 @@ mod live {
                 }
                 thread::sleep(Duration::from_millis(50));
             }
-            drop(stop); // F11 through the UI.
+            drop(stop);
             let deadline = Instant::now() + Duration::from_secs(3);
             while client.mode_volatile() != TasMode::Off as u32 || !client.command_idle() {
                 healthy(&windows)?;

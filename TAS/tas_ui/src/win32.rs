@@ -1,8 +1,4 @@
-//! The Win32 calls the UI makes directly: the game-process lookup behind the
-//! global-shortcut gate and the liveness check, the dark title bar, and
-//! focusing an already-running instance.
-
-#![allow(clippy::upper_case_acronyms)] // Win32 type names.
+#![allow(clippy::upper_case_acronyms)]
 
 use std::ffi::c_void;
 
@@ -52,14 +48,10 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// PID of the running game (`Supreme.exe` or the versioned `Supreme_v1.035.exe`;
-/// the injector accepts both, so the shortcut gate must too).
 pub fn find_supreme_pid() -> Option<u32> {
     find_process_pid(&["Supreme.exe", "Supreme_v1.035.exe"])
 }
 
-/// PID of the first process whose image name matches one of `names`
-/// (exact, case-sensitive UTF-16 compare against the snapshot entry).
 fn find_process_pid(names: &[&str]) -> Option<u32> {
     let targets: Vec<Vec<u16>> = names
         .iter()
@@ -91,7 +83,6 @@ fn find_process_pid(names: &[&str]) -> Option<u32> {
     None
 }
 
-/// Dark title bar on Windows 10+, whatever the OS app theme.
 pub fn set_dark_title_bar(hwnd: HWND) {
     let value: BOOL = 1;
     unsafe {
@@ -104,8 +95,6 @@ pub fn set_dark_title_bar(hwnd: HWND) {
     }
 }
 
-/// Bring the window with this exact title to the front (the single-instance
-/// guard uses it to surface the instance that is already running).
 pub fn focus_window_titled(title: &str) {
     let title = wide(title);
     unsafe {
@@ -116,21 +105,15 @@ pub fn focus_window_titled(title: &str) {
     }
 }
 
-/// Bring the game to the front so a Pico key reaches it. The Pico is a real
-/// keyboard, so its keys go to whichever window has focus, and when the user
-/// triggers one from here that window is tas_ui. The short wait lets the focus
-/// change land before the key does.
 pub fn focus_game() {
     focus_window_titled("Supreme Snowboarding Copyright (C) 1999 by Housemarque, Inc.");
     std::thread::sleep(std::time::Duration::from_millis(100));
 }
 
-/// Whether the virtual key is held right now, whichever window has focus.
 pub fn key_is_down(vk: i32) -> bool {
     unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
 }
 
-/// PID owning the foreground window, `None` when there is none.
 pub fn foreground_window_pid() -> Option<u32> {
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.is_null() {

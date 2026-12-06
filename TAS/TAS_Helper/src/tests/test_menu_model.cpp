@@ -1,8 +1,3 @@
-// Standalone unit tests for the menu model (no game, no Windows APIs): the JSON
-// document an agent reads and the target matching a command uses. The live
-// path (menu_cave.hpp) only fills the snapshot; everything an agent depends
-// on - the document's shape, escaping, and which item "activate X" picks - is
-// decided here and pinned here.
 #include "../menu_model.hpp"
 #include "check.hpp"
 #include <cstdio>
@@ -19,7 +14,6 @@ static void Put(menumodel::MenuSnapshot& s, const char* id, const char* label, b
     it.comp = 0x1000 * s.count;
 }
 
-// The DLL writes into shm's fixed buffer; the tests read the same bytes back.
 static std::string Doc(const menumodel::MenuSnapshot& s, const char* screen) {
     char buf[4096];
     menumodel::BuildDoc(s, screen, buf, sizeof buf);
@@ -33,8 +27,6 @@ int main() {
 
     std::printf("menu_model tests:\n");
 
-    // The Arcade page as the DLL sees it, plus the two shapes that matter: a
-    // button without an id (the track select's environments) and a disabled one.
     MenuSnapshot s;
     Put(s, "ID_ARCADE_TIME_ATTACK_SEQUENCE", "Time Attack");
     Put(s, "ID_ARCADE_RACE_SEQUENCE", "Race");
@@ -43,7 +35,6 @@ int main() {
     s.selector = 1;
     s.items[1].focused = 1;
 
-    // --- The document. ---
     const std::string d = Doc(s, "ID_ARCADE_MENU");
     check(d.rfind("{\"screen\":\"ID_ARCADE_MENU\",\"sel\":1,\"items\":[", 0) == 0,
           "document opens with the screen and the selector");
@@ -73,7 +64,6 @@ int main() {
     check(BuildDoc(s, "ID_ARCADE_MENU", tiny, sizeof tiny) == 0 && tiny[0] == 0,
           "a document that does not fit is empty, never cut off");
 
-    // --- Target matching: what "activate X" picks. ---
     check(FindTarget(s, "ID_ARCADE_RACE_SEQUENCE") == 1, "by id");
     check(FindTarget(s, "id_arcade_race_sequence") == 1, "id is case-insensitive");
     check(FindTarget(s, "Race") == 1, "by label");
@@ -86,10 +76,9 @@ int main() {
     check(FindTarget(s, "Quit") == 3, "a disabled item is still found (the caller reports DISABLED)");
     check(FindTarget(none, "Race") == -1, "empty page: nothing to find");
 
-    // The id is preferred even when a LABEL elsewhere equals the target.
     MenuSnapshot t;
     Put(t, "ID_RACE", "Race");
-    Put(t, "Race", "Something else");   // an id that reads like a label
+    Put(t, "Race", "Something else");
     check(FindTarget(t, "Race") == 1, "an exact id match beats a label match");
 
     uint32_t modal_owner = 0;

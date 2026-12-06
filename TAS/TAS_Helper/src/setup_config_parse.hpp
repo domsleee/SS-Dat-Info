@@ -4,9 +4,6 @@
 #include <cstdint>
 #include <cstring>
 
-// Pure, unit-tested reader for the game's selected track/rider configuration.
-// The stock executable uses the same chain (FUN_0042f4d0):
-// config = *(DAT_004889c4 + 0x14).
 namespace setupconfig {
 
 constexpr uint32_t MAIN_STATE_PTR_RVA = 0x889C4;
@@ -15,7 +12,7 @@ constexpr uint32_t CONFIG_PTR_OFFSET = 0x14;
 constexpr uint32_t AREA_STRING = 0xB0;
 constexpr uint32_t DIFFICULTY_STRING = 0xD0;
 constexpr uint32_t CHARACTER_STRING = 0xF0;
-constexpr uint32_t STANCE = 0x140;               // dword: 0 = regular, 1 = goofy
+constexpr uint32_t STANCE = 0x140;
 constexpr uint32_t CONTROLLER_STRING = 0x1B0;
 
 constexpr uint32_t STANCE_UNKNOWN = 0xFFFFFFFFu;
@@ -33,7 +30,6 @@ inline bool KnownController(const char* value) {
            std::strcmp(value, "Joystick") == 0;
 }
 
-// Reader contract: `reader(address, destination, byte_count) -> bool`.
 template <typename Reader>
 bool Read(uint32_t exe_base, Reader& reader, Values* out, uint32_t* config_address = nullptr) {
     *out = Values{};
@@ -66,4 +62,4 @@ bool Read(uint32_t exe_base, Reader& reader, Values* out, uint32_t* config_addre
     return true;
 }
 
-}  // namespace setupconfig
+}

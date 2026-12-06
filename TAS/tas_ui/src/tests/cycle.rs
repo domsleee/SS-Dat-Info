@@ -1,16 +1,10 @@
-//! Tests for `crate::cycle`: requests the transport cycle must refuse.
-
 use super::*;
 
-/// CONT with no recording loaded must not leave the app half-armed at
-/// catch-up speed: with nothing to splice, the PLAY→REC transition that
-/// calls clear_catchup would never fire.
 #[test]
 fn cont_with_no_recording_does_not_arm_catchup() {
     let mut app = test_app();
     app.transport.playback_speed = 1.0;
     app.settings.cont_catchup_speed = 32.0;
-    // No shared memory, so recorded_count reads as 0.
     app.queue_restart_then(TasCommand::ArmContinue);
     assert!(
         app.transport.resume_speed.is_none(),
@@ -27,8 +21,6 @@ fn cont_with_no_recording_does_not_arm_catchup() {
     );
 }
 
-/// CONT from frame 0, or with nothing recorded, records a fresh take: it
-/// arms REC, not a catch-up CONT.
 #[test]
 fn cont_from_zero_records_a_fresh_take() {
     for (recorded, from) in [(100, 0), (0, 0), (0, 40)] {
@@ -50,13 +42,9 @@ fn cont_from_zero_records_a_fresh_take() {
     }
 }
 
-/// A finish that comes after the cycle starts counts even if the UI only
-/// sees REC later (a CONT spliced just before the line): the baseline is
-/// taken when the cycle is queued.
 #[test]
 fn a_cycle_takes_the_finish_baseline_when_it_starts() {
     let mut app = idle_in_level_app(100);
-    // Two finishes before (seqlock: two steps each).
     app.conn
         .shared
         .as_mut()
@@ -70,9 +58,7 @@ fn a_cycle_takes_the_finish_baseline_when_it_starts() {
     assert!(app.transport.is_running());
     assert_eq!(app.session.finish.seen_seq, 2);
     assert!(app.session.finish.baseline_armed);
-    // The controller finishes (and is dropped) before the UI sees REC.
     app.transport.state = crate::transport_runtime::TransportState::Idle;
-    // A finish in REC comes before the UI's first REC poll.
     let state = app.conn.shared.as_mut().unwrap().state_mut();
     state.race_finish_tick = 60;
     state.race_finish_mode = TasMode::Rec as u32;
@@ -93,8 +79,6 @@ fn a_cycle_takes_the_finish_baseline_when_it_starts() {
     assert_eq!(app.session.finish.at_tick, Some(60));
 }
 
-/// A UI opened on a buffer the DLL kept replays it in the DLL's model;
-/// a loaded take's own stamp wins.
 #[test]
 fn the_buffer_model_falls_back_to_the_dll_when_nothing_was_loaded() {
     let mut app = test_app();
@@ -116,9 +100,6 @@ fn the_buffer_model_falls_back_to_the_dll_when_nothing_was_loaded() {
     );
 }
 
-/// A take from another track spawns elsewhere and can never match: PLAY and
-/// CONT refuse it up front instead of arming and reporting a divergence.
-/// REC is unaffected, and an unknown track on either side is allowed.
 #[test]
 fn play_and_cont_refuse_a_take_from_another_track() {
     let arm = |take: Option<&str>, live: u32, command: TasCommand| {
@@ -140,8 +121,6 @@ fn play_and_cont_refuse_a_take_from_another_track() {
     );
 }
 
-/// Another rider or x87 precision can never match either: refused, with
-/// the screen or setting that fixes it. Matching or unknown stamps arm.
 #[test]
 fn play_refuses_another_rider_or_precision() {
     let arm = |take_rider: &str, take_cw: u32, live_cw: u32| {
@@ -173,19 +152,14 @@ fn play_refuses_another_rider_or_precision() {
     );
 }
 
-/// A cycle's outcome belongs to that cycle: a CONT whose REC the UI sees
-/// before its controller reports Done must not report the attempts of the
-/// PLAY before it.
 #[test]
 fn a_cont_summary_never_reports_an_earlier_cycles_outcome() {
     use tas_shared::transport::CompletedVia;
     let mut app = idle_in_level_app(100);
-    // A PLAY that took three attempts finished earlier.
     app.transport.last_outcome = Some((3, CompletedVia::Matched));
     app.view.continue_from_frame = 50;
     app.queue_restart_then(TasCommand::ArmContinue);
     assert!(app.transport.is_running());
-    // The splice fires before the UI sees the controller's Done.
     let state = app.conn.shared.as_mut().unwrap().state_mut();
     state.mode = TasMode::Rec as u32;
     state.recorded_count = 51;

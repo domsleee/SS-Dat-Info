@@ -1,4 +1,3 @@
-"""Offline helper tests; no game, Pico, pefile or capstone required."""
 import json
 from pathlib import Path
 import re
@@ -16,7 +15,7 @@ class LevelPointsTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 table = source.split(f"pub const {name}:", 1)[1].split("];", 1)[0]
                 expected = self.rows(table)
-                expected.pop("PE", None)  # Practice is absent from levelData.json.
+                expected.pop("PE", None)
                 actual = self.rows(generate(data, kind).split("];", 1)[0])
                 self.assertEqual(len(actual), 9)
                 self.assertEqual(actual, expected)

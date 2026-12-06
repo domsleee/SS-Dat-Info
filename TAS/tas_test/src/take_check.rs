@@ -1,7 +1,3 @@
-//! Diagnostics for hand-driven sessions: compare the replay in shared memory
-//! with its recording over the whole length, gate-relative and bit for bit,
-//! and print the take's model, gates and last finish. Reads only.
-
 use tas_shared::race_clock::{hud_cs, race_finish};
 use tas_shared::{TasSharedMemoryClient, TAS_INPUT_MODEL_HELD};
 

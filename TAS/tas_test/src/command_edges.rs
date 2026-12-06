@@ -1,10 +1,3 @@
-//! Commands that arrive in a state the transport never produces: an arm while
-//! another mode is live, or a RESTART while a CONT is parked at its splice.
-//! The UI always STOPs first, but the DLL must still leave the game sane.
-//!
-//! Key state is read from the game's own key buffer (`gamemem`), not from the
-//! DLL's shared memory, so a DLL that forgets a key cannot vouch for itself.
-
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,14 +7,9 @@ use crate::gamemem::GameMemory;
 use crate::harness;
 
 pub(crate) const FIXTURE: &str = "FE-tremendous.tasrec";
-/// Replay speed while hunting for a held window: fast enough to reach it
-/// quickly, slow enough that a 2 ms poll sees the window.
 const SEARCH_SPEED: f32 = 2.0;
-/// A window of recorded ticks that all hold at least one common key.
 const HELD_WINDOW_TICKS: u32 = 60;
 
-/// First index at or after `from` that starts `len` consecutive ticks sharing
-/// at least one pressed key, with the keys common to all of them.
 pub(crate) fn find_held_window(log: &[u8], count: u32, from: u32, len: u32) -> Option<(u32, u8)> {
     let count = (count as usize).min(log.len());
     let len = len as usize;
@@ -42,9 +30,6 @@ fn wait_arm(client: &TasSharedMemoryClient, generation: u32) -> bool {
     true
 }
 
-/// Common setup: own the channel, attach to game memory, load the fixture and
-/// start an aligned PLAY. Returns the memory view, the recording's gate and
-/// the live gate.
 pub(crate) fn start_aligned_play(
     client: &mut TasSharedMemoryClient,
 ) -> Result<(GameMemory, u32, u32), String> {
@@ -57,7 +42,6 @@ pub(crate) fn start_aligned_play(
     Ok((memory, rec_gate, live_gate))
 }
 
-/// Wait until the aligned replay reads recorded tick `target` or later.
 pub(crate) fn wait_for_recorded_index(
     client: &TasSharedMemoryClient,
     rec_gate: u32,
@@ -83,19 +67,13 @@ pub(crate) fn wait_for_recorded_index(
     }
 }
 
-/// Keys the game holds, read after an arm landed.
 struct ArmOutcome {
-    /// Keys the recording held where the arm was sent.
     replayed: u8,
-    /// Key buffer (what the DLL writes) and keyboard observer (what steering
-    /// reads) 300 ms after the arm.
     buffer: u8,
     observer: u8,
     mode: u32,
 }
 
-/// Replay into a window where the recording holds a key, check both game
-/// arrays show it, then send `arm` with no STOP first.
 fn arm_over_held_play(
     client: &mut TasSharedMemoryClient,
     arm: TasCommand,
@@ -122,10 +100,7 @@ fn arm_over_held_play(
         ));
     }
     match arm {
-        // A valid splice, so the only reason to refuse is the live mode.
         TasCommand::ArmContinue => client.state_mut().continue_from_frame = count / 2,
-        // Unaligned, the new PLAY replays the recording's countdown, which
-        // holds no keys, so any key down 300 ms later is the old session's.
         TasCommand::ArmPlay => client.state_mut().gate_align_rec = 0,
         _ => {}
     }
@@ -143,8 +118,6 @@ fn arm_over_held_play(
     })
 }
 
-/// Pass when neither game array still holds a key the replay was holding.
-/// `expect_mode` is the mode the arm must leave (OFF for a refusal).
 fn judge(
     name: &str,
     arm: TasCommand,
@@ -183,8 +156,6 @@ fn judge(
     true
 }
 
-/// A refused ARM_CONTINUE (sent during PLAY) turns the DLL OFF. Whatever keys
-/// the replay was holding must be released, or the rider keeps steering.
 pub fn run_cont_refuse_release() -> bool {
     println!("=== CONT-REFUSE-RELEASE: a refused CONT must release injected keys ===\n");
     harness::run_case("CONT-REFUSE-RELEASE", |client| {
@@ -202,10 +173,6 @@ pub fn run_cont_refuse_release() -> bool {
     })
 }
 
-/// ARM_REC and ARM_PLAY sent over a live PLAY (no STOP first) start a new
-/// session. The keys the old one held must not survive into it: the new
-/// session's first mask is compared against no keys held, so a key it never
-/// presses would otherwise stay down in the observer and keep steering.
 pub fn run_arm_over_live_release() -> bool {
     println!("=== ARM-OVER-LIVE-RELEASE: an arm over a live session releases its keys ===\n");
     harness::run_case("ARM-OVER-LIVE-RELEASE", |client| {
@@ -227,9 +194,6 @@ pub fn run_arm_over_live_release() -> bool {
     })
 }
 
-/// RESTART while an aligned CONT is parked at an unapproved splice. The park
-/// runs zero ticks, so the command must still be consumed and the restart
-/// must complete.
 pub fn run_restart_while_parked() -> bool {
     println!("=== RESTART-WHILE-PARKED: RESTART must be consumed at a parked splice ===\n");
     harness::run_case("RESTART-WHILE-PARKED", restart_while_parked)
@@ -263,7 +227,6 @@ fn restart_while_parked(client: &mut TasSharedMemoryClient) -> Result<String, St
         ));
     }
 
-    // Parked = PLAY, past the gate, playback_pos frozen for half a second.
     let deadline = Instant::now() + Duration::from_secs(30);
     let (mut last, mut since) = (u32::MAX, Instant::now());
     loop {
@@ -304,7 +267,6 @@ fn restart_while_parked(client: &mut TasSharedMemoryClient) -> Result<String, St
         thread::sleep(Duration::from_millis(20));
     }
     client.reset_restart_state();
-    // Left armed, the CONT would splice into REC on the rebuilt level.
     thread::sleep(Duration::from_millis(500));
     let (mode, recorded) = (client.mode_volatile(), client.recorded_count_volatile());
     println!("  RESTART consumed and completed; mode={mode} recorded_count={recorded}");

@@ -14,10 +14,8 @@
 
 static TasSharedMemory g_sharedMem;
 static GameAddresses g_addr;
-static volatile LONG g_initState = 0; // 0=not started, 1=running, 2=ready, 3=failed
+static volatile LONG g_initState = 0;
 
-// Remove everything run() may have installed, newest first, while the
-// mapping the hooks write to still exists. Idempotent.
 static void RollbackAll() {
     finishline::Uninstall();
     menustate::Disable();
@@ -37,7 +35,6 @@ bool run() {
     Log("=== TAS_Helper.dll loading ===");
     Log(std::format("  sizeof(TasSharedState) = {}", sizeof(TasSharedState)));
 
-    // Validate the game build before touching shared memory or game code.
     if (!g_addr.Resolve()) {
         Log("FATAL: Failed to resolve/validate game addresses");
         return false;
@@ -53,7 +50,6 @@ bool run() {
     auto* state = g_sharedMem.state;
     crash::Install(state);
 
-    // The observer and key-handler caves must precede the cycle cave, which calls BB3B10.
     bool replay_ok = InstallReplayCapture(g_addr, state);
     bool observer_ok = InstallObserverCave(g_addr, state);
     bool key_handler_ok = InstallKeyHandlerCave(g_addr, state);
@@ -62,8 +58,6 @@ bool run() {
     bool f5_ok = f5restart::Install(g_addr);
     bool lifecycle_ok = lifecycle::Install(g_addr, state);
 
-    // These hooks work only as a unit: on any failure, roll all back in
-    // reverse order while shared state is still mapped.
     if (!(replay_ok && observer_ok && key_handler_ok && cycle_ok && tick_ok && f5_ok && lifecycle_ok)) {
         Log("FATAL: required TAS hook installation failed; rolling back all core hooks");
         RollbackAll();
@@ -78,7 +72,6 @@ bool run() {
         Log("  Finish line: unavailable");
     }
 
-    // Deferred until Main_Menu.dll loads.
     menustate::Install(g_addr, state);
 
     Log(std::format("  Renderer plugin at init: {} (the x87 precision is logged when a race starts)",
@@ -87,8 +80,6 @@ bool run() {
     return true;
 }
 
-// Injector.exe calls this after LoadLibrary returns, so none of this runs under
-// the loader lock.
 extern "C" __declspec(dllexport) DWORD WINAPI TAS_Initialize(LPVOID) {
     LONG previous = InterlockedCompareExchange(&g_initState, 1, 0);
     if (previous == 2) return 1;
@@ -100,7 +91,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI TAS_Initialize(LPVOID) {
         }
     }
     catch (...) {
-        RollbackAll();  // hooks may already be live
+        RollbackAll();
         InterlockedExchange(&g_initState, 3);
         try {
             throw;
@@ -112,7 +103,6 @@ extern "C" __declspec(dllexport) DWORD WINAPI TAS_Initialize(LPVOID) {
         return 0;
     }
 
-    // Pin the DLL: the game jumps into our hooks, so it must never be unloaded.
     HMODULE pinned = nullptr;
     if (!GetModuleHandleExA(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -131,7 +121,6 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(module);
     }
-    // Non-null reserved: ExitProcess, not a crash or a kill.
     if (reason == DLL_PROCESS_DETACH && reserved) {
         crash::MarkCleanExit();
     }

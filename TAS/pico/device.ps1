@@ -1,4 +1,3 @@
-# Shared physical-device discovery for deploy.ps1 and tas_test pico/live preflight.
 function Get-PicoParent([string]$InstanceId) {
     for ($depth=0; $depth -lt 8; $depth++) {
         if ($InstanceId -match '^USB\\VID_2E8A&PID_000B\\[A-Za-z0-9]+$') { return $InstanceId }
@@ -22,7 +21,7 @@ function Select-PicoDevice($Candidates, [string]$Serial, [string]$Drive) {
 function Find-PicoDevice([string]$Serial, [string]$Drive) {
     $ports = @(Get-CimInstance Win32_SerialPort | Where-Object PNPDeviceID -match '^USB\\VID_2E8A&PID_000B&MI_(00|02)\\')
     $candidates = @(foreach ($disk in Get-CimInstance Win32_DiskDrive | Where-Object { $_.PNPDeviceID -like 'USBSTOR*' -and $_.Size -gt 0 }) {
-        if ((Get-Disk -Number $disk.Index).Size -eq 0) { continue } # Empty secondary LUN.
+        if ((Get-Disk -Number $disk.Index).Size -eq 0) { continue }
         $parent = Get-PicoParent $disk.PNPDeviceID
         if (!$parent) { continue }
         $data = @(); $console = @()
@@ -44,7 +43,6 @@ function Open-PicoPort([string]$Name) {
 }
 
 function Close-PicoPort($Port) {
-    # A board reset can invalidate the handle before Windows finishes Close.
     try { $Port.Close() } catch { }
     try { $Port.Dispose() } catch { }
 }

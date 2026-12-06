@@ -9,9 +9,6 @@ fn set_u32(meta: &mut serde_json::Map<String, Value>, key: &str, value: u32) {
     meta.insert(key.to_string(), Value::Number(Number::from(value as u64)));
 }
 
-/// Overwrite the identity keys of a refreshed baseline with the words of the
-/// game that produced its new coordinates. `Value::Null` clears a stale
-/// source value when the live half is unknown — never inherited.
 fn stamp_refresh_identity(
     meta: &mut serde_json::Map<String, Value>,
     renderer_id: u32,
@@ -86,9 +83,6 @@ pub fn run(source: &str, out: &str) -> Result<(), String> {
             play_gate + owed
         ));
     }
-    // The live gate can land on a different tick from the recording's, so
-    // re-index the live trajectory to the recording's gate. Before the gate
-    // the boarder is stationary at the spawn.
     let coords = gate_shifted(&state.play_coords, rec_gate, play_gate, expected);
 
     println!(
@@ -102,10 +96,6 @@ pub fn run(source: &str, out: &str) -> Result<(), String> {
         .ok_or_else(|| "source metadata is not a JSON object".to_string())?;
     set_u32(meta_obj, "recorded_count", loaded.count);
     meta_obj.remove("force_fixed_tick");
-    // The output coordinates were just captured from the live game, so the
-    // output identity must be the live identity — not the source file's.
-    // Unknown live halves clear stale source values instead of inheriting
-    // them (the inverse of save-copy, which preserves the take's identity).
     stamp_refresh_identity(
         meta_obj,
         state.renderer_id,
@@ -130,8 +120,6 @@ pub fn run(source: &str, out: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `count` coordinates in recording index space: the spawn up to `rec_gate`,
-/// then the live trajectory from `play_gate` on.
 fn gate_shifted(play: &[[f32; 3]], rec_gate: u32, play_gate: u32, count: usize) -> Vec<[f32; 3]> {
     (0..count)
         .map(|i| match (i as u32).checked_sub(rec_gate) {

@@ -1,16 +1,9 @@
-//! Recording sessions: the take being recorded (REC or CONT, where it
-//! started, how long it got), what the next REC will be once the cycle arms
-//! it, and the finish-line watch that stops it. The app starts a session when
-//! it sees REC begin, checkpoints it while it records, and finalizes it into
-//! history when REC ends.
-
 use tas_shared::{TasMode, TasSharedState};
 
 use crate::history_runtime::CheckpointOwner;
 use crate::recording::{self, RecordingSessionKind};
 use crate::TasApp;
 
-/// The take being recorded.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ActiveSession {
     pub(crate) kind: RecordingSessionKind,
@@ -28,31 +21,21 @@ impl ActiveSession {
     }
 }
 
-/// What a queued cycle will record once the UI sees REC: the DLL may have
-/// cleared its splice by then.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum StartContext {
     Rec,
     Continue { splice: u32 },
 }
 
-/// Finish-line watch: the DLL's finish count the take started from, and the
-/// tick it finished in (drives the auto-stop + the 🏁 marker).
 #[derive(Default)]
 pub(crate) struct FinishWatch {
     pub(crate) seen_seq: u32,
-    /// A cycle took `seen_seq` when it started; the REC it arms keeps it
-    /// (the controller may be gone by the time the UI sees REC).
     pub(crate) baseline_armed: bool,
     pub(crate) at_tick: Option<u32>,
-    /// The HUD race time latched when the crossing was detected. Re-reading
-    /// the live timer at STOP is unreliable: it may have blanked or moved.
     pub(crate) hud_cs: Option<u32>,
 }
 
 impl FinishWatch {
-    /// A new take starts: forget the last finish. `seen_seq` is the baseline
-    /// unless a cycle already took one.
     pub(crate) fn restart(&mut self, live_seq: u32) {
         if !std::mem::take(&mut self.baseline_armed) {
             self.seen_seq = live_seq;
@@ -61,14 +44,12 @@ impl FinishWatch {
         self.hud_cs = None;
     }
 
-    /// A fresh recording is about to load: clear the finish-flag marker.
     pub(crate) fn clear(&mut self, live_seq: u32) {
         self.at_tick = None;
         self.hud_cs = None;
         self.seen_seq = live_seq;
     }
 
-    /// A REC finish after the baseline, once: the log line to show.
     pub(crate) fn observe(&mut self, state: &TasSharedState) -> Option<String> {
         if self.at_tick.is_some() {
             return None;
@@ -97,10 +78,6 @@ impl FinishWatch {
         ))
     }
 
-    /// The race time of the finished take: the latched HUD time, else ticks
-    /// from the start line to the finish line. The in-game timer starts at
-    /// the start trigger, not at first movement, which would overstate the
-    /// time by several seconds.
     fn stamp(
         &self,
         snapshot: &recording::RecordingSnapshot,
@@ -130,11 +107,9 @@ impl FinishWatch {
     }
 }
 
-/// A finished take for history.
 pub(crate) struct CompletedTake {
     pub(crate) owner: ActiveSession,
     pub(crate) label: String,
-    /// The plain session label, for log lines.
     pub(crate) session_label: String,
     pub(crate) start_tick: u32,
     pub(crate) end_tick: u32,
@@ -143,31 +118,24 @@ pub(crate) struct CompletedTake {
 
 #[derive(Default)]
 pub(crate) struct Session {
-    /// The take being recorded. Kept apart from `pending`: a cycle can be
-    /// queued in the frame the DLL ended a REC the UI has not finalized yet.
     pub(crate) active: Option<ActiveSession>,
     pub(crate) pending: Option<StartContext>,
-    /// The DLL mode last seen, for its edges.
     pub(crate) last_mode: u32,
     pub(crate) finish: FinishWatch,
 }
 
 impl Session {
-    /// A cycle was queued for `pending` (None = PLAY): take the finish
-    /// baseline now, so a finish before the UI sees REC still counts.
     pub(crate) fn expect(&mut self, pending: Option<StartContext>, live_finish_seq: u32) {
         self.pending = pending;
         self.finish.seen_seq = live_finish_seq;
         self.finish.baseline_armed = true;
     }
 
-    /// The queued cycle was cancelled.
     pub(crate) fn cancel_pending(&mut self) {
         self.pending = None;
         self.finish.baseline_armed = false;
     }
 
-    /// The splice a pending CONT will record from.
     pub(crate) fn pending_splice(&self) -> Option<u32> {
         match self.pending {
             Some(StartContext::Continue { splice }) => Some(splice),
@@ -175,8 +143,6 @@ impl Session {
         }
     }
 
-    /// REC began: open a session for what was queued, or, for a REC no
-    /// cycle of ours armed, for what the DLL says.
     pub(crate) fn start(&mut self, continue_from_frame: u32, recorded_count: u32) -> ActiveSession {
         let (kind, start_tick) = match self.pending.take() {
             Some(StartContext::Rec) => (RecordingSessionKind::Rec, 0),
@@ -195,7 +161,6 @@ impl Session {
         session
     }
 
-    /// The checkpoint context of the take at `recorded` ticks.
     pub(crate) fn checkpoint(
         &mut self,
         recorded: u32,
@@ -209,7 +174,6 @@ impl Session {
         )
     }
 
-    /// Close the session on `snapshot`: what history gets, if anything.
     pub(crate) fn complete(
         &mut self,
         snapshot: &recording::RecordingSnapshot,
@@ -223,8 +187,6 @@ impl Session {
             session.start_tick,
             end_tick,
         )?;
-        // A session the finish-line watch stopped is labelled by its race
-        // time ("Finish 0:53.34"), not its length.
         let finish = self.finish.stamp(snapshot, end_tick, level_code);
         Some(CompletedTake {
             owner: session,
@@ -241,7 +203,6 @@ impl Session {
 }
 
 impl TasApp {
-    /// REC began: open its session.
     pub(crate) fn start_recording_session(
         &mut self,
         continue_from_frame: u32,
@@ -257,10 +218,7 @@ impl TasApp {
         &mut self,
         snapshot: &recording::RecordingSnapshot,
     ) {
-        // Stamp the track now, while it is visible. A checkpoint is recovered
-        // at startup, before anything has read the live level.
         let level = self.conn.level_for_save().map(str::to_string);
-        // The rider pair is read coherently, through its seqlock.
         let live_stamps = self
             .conn
             .shared
@@ -305,11 +263,6 @@ impl TasApp {
             take.finish,
         );
         if !pushed {
-            // An empty snapshot (e.g. a fresh mapping after the game
-            // restarted) leaves the checkpoint on disk as the only copy, and
-            // the next take's checkpoint would replace it. Recover it into
-            // history now, but only this session's: an older take whose clear
-            // was refused must not come back as a pinned duplicate.
             self.push_log(&format!(
                 "Recording session ({}) was not added to history: the buffer is empty — \
                  recovering its checkpoint instead",
@@ -324,8 +277,6 @@ impl TasApp {
             }
             return;
         }
-        // The checkpoint is cleared only once the take is durable in history,
-        // so a crash before the background write commits cannot lose it.
         self.history
             .clear_recovery_after_durable_persist(self.host.now(), &mut self.log_lines);
     }

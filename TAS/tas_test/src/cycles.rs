@@ -1,4 +1,3 @@
-//! Shared steered REC/PLAY procedure. Case data changes coverage, not failure handling.
 use crate::{gates, harness, patterns};
 use tas_shared::TasSharedMemoryClient;
 
@@ -18,8 +17,6 @@ fn cycle(client: &mut TasSharedMemoryClient, case: &Case) -> Result<bool, String
     }
     client.state_mut().playback_speed = case.rec_speed;
     harness::arm_rec(client);
-    // Capture the countdown before steering, including when recording faster
-    // than real time. Product PLAY aligns input relative to this captured gate.
     std::thread::sleep(std::time::Duration::from_secs_f64(
         3.5 / f64::from(case.rec_speed),
     ));
@@ -95,7 +92,6 @@ pub fn run(cases: &[Case]) -> bool {
                 case.label, case.iterations, case.rec_speed, case.play_speed
             );
             let result = cycle(&mut client, case);
-            // Cleanup also runs for failed restart, steering, match and completion.
             harness::stop(&mut client);
             client.state_mut().playback_speed = 1.0;
             match result {

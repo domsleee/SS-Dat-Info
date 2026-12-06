@@ -9,11 +9,6 @@
 #include "../safe_read.hpp"
 #include "../fpu_safe_hook.hpp"
 
-// Replay recorder capture hook at SG+0x9E8F0 (sub esp, 0x80; 6 bytes), the
-// recorder's per-frame "push 112-byte frame". ECX = the recorder; the cycle
-// cave derives the player from [recorder+0x84]. Only the human's recorder is
-// followed (replay_capture_policy.hpp).
-
 inline TasSharedState* g_replayState = nullptr;
 inline GameAddresses* g_replayAddr = nullptr;
 static SafetyHookMid replayCaptureHook{};
@@ -27,7 +22,6 @@ inline void UninstallReplayCapture() {
 
 static ReplayCaptureState g_capture;
 
-// Runs on every recorder push (every rider, every tick).
 static void ReplayCaptureCb(SafetyHookContext& ctx) {
     auto* s = g_replayState;
     auto* addr = g_replayAddr;
@@ -39,7 +33,6 @@ static void ReplayCaptureCb(SafetyHookContext& ctx) {
     char msg[TAS_LOG_ENTRY_SIZE];
     menumodel::TextWriter w{msg, sizeof msg};
     if (newPtr != 0 && newPtr == g_capture.cached) {
-        // Recheck every push: after F5 the address can be reused by a ghost.
         const ReplayOwnerKind kind =
             ClassifyRecorderOwner(newPtr, addr->player_vtable, SafeRead32, nullptr);
         if (ReplayCaptureRevalidate(kind == OWNER_HUMAN, g_capture)) {

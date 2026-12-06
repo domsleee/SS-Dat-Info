@@ -1,22 +1,3 @@
-//! Releasing keys and real key-ups around a replay (DESIGN.md "REC observes,
-//! PLAY writes").
-//!
-//! release-pending: an injected (pre-v56) take whose last ticks leave a press
-//! queued behind others (the observer applies one event per key per tick and
-//! the event after an applied one waits), ending on a neutral mask: RIGHT,
-//! LEFT, RIGHT, neutral leaves RIGHT's press queued. When PLAY ends, nothing
-//! may stay held, in the observer or the key buffer; the same for a held
-//! take. The tails come from a brute-force search of the observer's rules.
-//!
-//! release-on-arm: the same pending press, with an arm (a refused CONT, or a
-//! REC over the replay) landing on the tick after the neutral mask, while the
-//! press is still queued: the arm's release must cover it too.
-//!
-//! play-enter-spam: Enter tapped on the real keyboard throughout a replay of
-//! an injected take. Its presses are blocked and its releases pass; they must
-//! not reach the observer's queue, where one event per tick would push the
-//! replay's own events later. The replay must stay bit for bit.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -104,10 +85,6 @@ pub fn run_on_arm() -> bool {
     })
 }
 
-/// RIGHT, LEFT, RIGHT, neutral at ticks T..T+3 leaves RIGHT's press queued
-/// after the Update of tick T+4; the arm is processed at that tick's cycle
-/// cave entry. The replay slows to 0.05x (a tick per 200 ms) around it so the
-/// command lands in that tick.
 fn arm_on_pending(
     client: &mut TasSharedMemoryClient,
     memory: &GameMemory,
@@ -147,7 +124,6 @@ fn arm_on_pending(
     let at = client.playback_pos_volatile();
     client.send_command(arm);
     thread::sleep(Duration::from_millis(1000));
-    // Before any STOP: its own release would hide what the arm left.
     let observer = memory.observer_tas_mask()?;
     let buffer = memory.held_tas_mask()?;
     harness::stop(client);
@@ -180,7 +156,6 @@ fn enter_spam(client: &mut TasSharedMemoryClient) -> Result<String, String> {
     let rec: Vec<[f32; 3]> = client.state().rec_coords[..count as usize].to_vec();
     harness::focus_game();
     let (rec_gate, live_gate) = harness::restart_play_aligned_unwatched(client)?;
-    // Tap Enter every 70 ms while the replay runs.
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
     let tapper = thread::spawn(move || -> Result<u32, String> {

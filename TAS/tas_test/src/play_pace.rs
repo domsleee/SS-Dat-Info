@@ -1,13 +1,3 @@
-//! Playback-pace regression test: plain 1x PLAY must run at real time.
-//!
-//! The spatial-drift suite cannot see a PLAY that skips ahead: REC and PLAY
-//! trace the same coordinates, just faster. At 1x one render cycle advances
-//! one 0.01 s physics tick and `playback_pos` tracks 1:1 with sim time, so
-//! PLAYing N frames must take ~N x 0.01 s of wall time. 1x PLAY is
-//! clock-gated, so unlike most timing here the absolute pace is a sound
-//! assertion. Too fast (ratio < LO) is the skip-ahead regression; too slow
-//! (ratio > HI) is a stall.
-
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,23 +7,15 @@ use crate::harness;
 use crate::replay;
 
 const RECORDING: &str = "FE-tremendous.tasrec";
-/// Frames of PLAY to time: ~20 s of wall time, enough to swamp per-trial
-/// startup jitter and well inside FE-tremendous's length.
 const PACE_TARGET: u32 = 2000;
-/// Native seconds per frame (1 render cycle = 1 physics tick = 0.01s at 1x).
 const NATIVE_SECS_PER_FRAME: f64 = 0.01;
 const TRIALS: u32 = 3;
 const PLAY_TIMEOUT_SECS: u64 = 90;
-/// Acceptable band for (measured wall) / (native expected). The good baseline
-/// measures ~1.00; the band absorbs scheduler/render jitter while a 2x+
-/// skip-ahead (ratio ~0.5) fails decisively.
 const PACE_LO: f64 = 0.85;
 const PACE_HI: f64 = 1.30;
 
-/// Arm plain PLAY and time how long playback_pos takes to reach PACE_TARGET.
 fn time_play_window(client: &mut tas_shared::TasSharedMemoryClient) -> Option<f64> {
     client.state_mut().playback_pos = 0;
-    // Plain PLAY, not CONT — ensure no splice marker is set.
     client.state_mut().continue_from_frame = 0;
     let start = Instant::now();
     client.send_command(TasCommand::ArmPlay);
@@ -55,8 +37,6 @@ fn time_play_window(client: &mut tas_shared::TasSharedMemoryClient) -> Option<f6
         if highest >= PACE_TARGET {
             return Some(start.elapsed().as_secs_f64());
         }
-        // PLAY runs the whole recording then flips to OFF; if it ended before
-        // our window the recording is shorter than PACE_TARGET (config error).
         if client.mode_volatile() == TasMode::Off as u32 {
             return None;
         }

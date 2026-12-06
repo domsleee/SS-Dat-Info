@@ -1,16 +1,5 @@
-//! Incremental replay-vs-recording comparison behind the DRIFT banner, the
-//! debug drift graph and the session-log drift lines.
-
 use tas_shared::{TasMode, TasSharedState};
 
-/// The gate-aligned comparison window, latched per arm generation.
-///
-/// Gate-aligned replays are correct when `play[live_gate+k] == rec[rec_gate+k]`,
-/// so the bases come from the DLL's gate fields while both are set and stay
-/// latched afterwards. The DLL clears `gate_align_rec` the moment playback
-/// completes; falling back to raw indices then would report the gate offset as
-/// drift (Time Attack ghosts move the gate ~11 ticks). A new `arm_generation`
-/// drops the latch; nothing else does.
 #[derive(Default)]
 pub struct DriftWindow {
     bases: Option<(usize, usize)>,
@@ -18,7 +7,6 @@ pub struct DriftWindow {
 }
 
 impl DriftWindow {
-    /// `(play_base, rec_base)`, raw indices when no alignment is latched.
     pub fn bases(&self) -> (usize, usize) {
         self.bases.unwrap_or((0, 0))
     }
@@ -28,14 +16,7 @@ impl DriftWindow {
         self.bases
     }
 
-    /// Number of comparable pairs right now and whether a new arm or a base
-    /// change invalidated everything scanned so far. Zero pairs outside PLAY:
-    /// OFF retains the previous playback buffer while a history restore may
-    /// replace the recording under it, and REC is not a playback verdict.
     pub fn update(&mut self, state: &TasSharedState) -> (usize, bool) {
-        // A fast replay can start and finish between two UI polls without the
-        // position ever falling back below the old gate, so the arm counter,
-        // not the playback position, is what drops the previous attempt.
         let mut forced_reset = false;
         if state.arm_generation != self.latch_arm_generation {
             self.latch_arm_generation = state.arm_generation;
@@ -55,9 +36,6 @@ impl DriftWindow {
                 forced_reset = true;
             }
         } else if rec_gate > 0 && self.bases.is_none() {
-            // This arm expects gate alignment but the live gate has not fired
-            // yet: raw-index comparisons during the variable spawn countdown
-            // say nothing about replay determinism.
             return (0, forced_reset);
         }
         let (play_base, rec_base) = self.bases();
@@ -70,12 +48,6 @@ impl DriftWindow {
     }
 }
 
-/// Running maxima and the splice verdict of the current PLAY / CONT.
-///
-/// `max_dx` / `max_dz` are a diagnostic only: the largest difference
-/// seen anywhere in the prefix, kept latched even after a transient heals.
-/// The banner must never verdict on those for a CONT; it uses the splice-tick
-/// drift, which is zero / `None` until playback has covered the splice.
 #[derive(Default)]
 pub struct DriftTracker {
     pub window: DriftWindow,
@@ -83,9 +55,7 @@ pub struct DriftTracker {
     pub max_dz: f32,
     pub splice_dx: f32,
     pub splice_dz: f32,
-    /// The splice whose agreement `splice_dx` / `splice_dz` describe.
     pub splice_tick: Option<usize>,
-    /// First recording tick with a non-zero X/Z difference in this PLAY.
     pub first_drift_tick: Option<usize>,
     last_count: usize,
 }
@@ -101,24 +71,11 @@ impl DriftTracker {
         self.last_count = 0;
     }
 
-    /// `scan_up_to` over the whole recording.
     #[cfg(test)]
     pub fn scan(&mut self, state: &TasSharedState) -> (usize, bool) {
         self.scan_up_to(state, u32::MAX)
     }
 
-    /// Compare the pairs not scanned yet and update the maxima and the splice
-    /// verdict. Returns `(pairs compared so far, everything was reset)`.
-    /// Only the first `trajectory_ticks` recording ticks are compared: past an
-    /// input edit the recorded trajectory is stale, so a difference there is
-    /// the edit's effect, not drift.
-    ///
-    /// Only X and Z are compared. The banner is a live "still on the recorded
-    /// line" hint calibrated on the ground track (the captured
-    /// `cont-splice-4500` fixture); `tas_test/src/drift.rs` compares Y as well
-    /// because the certification harness must not pass a height-only
-    /// regression on an identical ground track. The harness is the gate, this
-    /// scan is the hint, so the two deliberately differ.
     pub fn scan_up_to(&mut self, state: &TasSharedState, trajectory_ticks: u32) -> (usize, bool) {
         let limit = trajectory_ticks as usize;
         let (count, forced_reset) = self.window.update(state);
@@ -128,10 +85,6 @@ impl DriftTracker {
         }
         if state.mode != TasMode::Play as u32 {
             if state.mode == TasMode::Rec as u32 {
-                // The cycle cave freezes playback_pos at the splice and starts writing
-                // REC at `splice`, so the last untouched reference pair is
-                // `splice - 1`. REC can publish this verdict even when the
-                // whole catch-up PLAY happened between two UI polls.
                 self.splice_tick = None;
                 self.splice_dx = 0.0;
                 self.splice_dz = 0.0;
@@ -173,9 +126,6 @@ impl DriftTracker {
             }
         }
         self.last_count = count;
-        // `splice` is an exclusive prefix endpoint, not a captured playback
-        // tick; a parked PLAY may reach it before the watcher approves the
-        // REC switch.
         self.splice_dx = 0.0;
         self.splice_dz = 0.0;
         self.splice_tick = None;
@@ -199,11 +149,6 @@ impl DriftTracker {
         self.splice_dx.max(self.splice_dz)
     }
 
-    /// The F12/CONT verdict. For a CONT (splice != 0) only the splice-tick
-    /// agreement counts, once playback has covered it: a transient that heals
-    /// before the splice must never banner, not even while the playback head
-    /// is inside it, which is why the head drift is not consulted. A plain
-    /// PLAY has no verdict point, so any measured divergence banners.
     pub fn banner_visible(&self, state: &TasSharedState) -> bool {
         if (state.mode != TasMode::Play as u32 && state.mode != TasMode::Rec as u32)
             || state.arm_generation != self.window.latch_arm_generation
@@ -219,8 +164,6 @@ impl DriftTracker {
             && self.max_drift() > 0.0
     }
 
-    /// `(dx, dz, splice)` the banner should print: the splice agreement for a
-    /// CONT, the prefix maxima for a plain PLAY.
     pub fn verdict(&self, state: &TasSharedState) -> (f32, f32, usize) {
         let splice = cont_verdict_boundary(state);
         if splice != 0 {
@@ -239,8 +182,6 @@ pub fn coordinate_delta(play: f32, rec: f32) -> f32 {
     }
 }
 
-/// The splice a CONT verdicts at: the requested one during the catch-up PLAY,
-/// the one the cycle cave actually spliced at once REC has started.
 pub fn cont_verdict_boundary(state: &TasSharedState) -> usize {
     if state.mode == TasMode::Rec as u32 {
         state.segment_start_frame as usize
@@ -276,8 +217,6 @@ mod tests {
         }
     }
 
-    /// Past an input edit the replay departs from the stale recording: no
-    /// drift, and no splice verdict for a splice beyond the edit.
     #[test]
     fn scan_stops_at_the_first_edited_tick() {
         let mut state = tas_shared::zeroed_boxed();
@@ -324,7 +263,6 @@ mod tests {
         assert!((tracker.max_dx - 9.9).abs() < 0.001);
         assert!((tracker.max_dz - 8.8).abs() < 0.001);
 
-        // Playback restarted from the top: the maxima belong to the old run.
         state.playback_pos = 0;
         let (_, reset) = tracker.scan(&state);
         assert!(reset);
@@ -335,9 +273,6 @@ mod tests {
 
     #[test]
     fn scan_keeps_gate_alignment_after_the_dll_clears_it() {
-        // A no-ghost recording (gate 299) replayed with three Time Attack
-        // ghosts loaded (gate 287) is bit-exact pair for pair, but the DLL
-        // zeroes gate_index / gate_align_rec when the replay completes.
         let mut tracker = DriftTracker::default();
         let mut state = tas_shared::zeroed_boxed();
         state.recorded_count = 400;
@@ -346,7 +281,6 @@ mod tests {
             state.play_coords[i] = [0.0, 0.0, i.saturating_sub(287) as f32];
         }
 
-        // Mid-replay, aligned: no drift.
         state.mode = TasMode::Play as u32;
         state.playback_pos = 380;
         state.gate_index = 287;
@@ -355,7 +289,6 @@ mod tests {
         assert_eq!(tracker.window.aligned_bases(), Some((287, 299)));
         assert_eq!(tracker.max_dz, 0.0, "aligned replay is drift-free");
 
-        // Playback completes: the DLL clears both gate fields.
         state.mode = TasMode::Off as u32;
         state.playback_pos = 388;
         state.gate_index = 0;
@@ -371,8 +304,6 @@ mod tests {
             "the latched alignment survives completion"
         );
 
-        // A fresh aligned session resets immediately, then waits for its own
-        // live gate instead of comparing raw countdown indices.
         state.mode = TasMode::Play as u32;
         state.playback_pos = 100;
         state.gate_align_rec = 299;
@@ -383,14 +314,12 @@ mod tests {
         assert_eq!(count, 0);
         assert_eq!(tracker.max_dz, 0.0, "pre-gate countdown is not drift");
 
-        // Once this attempt's gate arrives, aligned comparison starts cleanly.
         state.playback_pos = 380;
         state.gate_index = 287;
         state.gate_align_rec = 299;
         tracker.scan(&state);
         assert_eq!(tracker.window.aligned_bases(), Some((287, 299)));
 
-        // A new arm between two polls always drops the latch and maxima.
         tracker.max_dz = 7.0;
         state.gate_index = 0;
         state.arm_generation += 1;
@@ -442,14 +371,11 @@ mod tests {
         state.playback_pos = 10;
         state.arm_generation = 41;
 
-        // Exact replay: splice covered, zero drift, no banner.
         tracker.scan(&state);
         assert_eq!(tracker.splice_tick, Some(8));
         assert_eq!(tracker.splice_dx, 0.0);
         assert!(!tracker.banner_visible(&state));
 
-        // Divergence PAST the splice (head inside a transient) must not banner:
-        // the verdict point is clean.
         state.play_coords[9][0] = 0.5;
         state.arm_generation += 1;
         tracker.scan(&state);
@@ -459,7 +385,6 @@ mod tests {
         assert_eq!(tracker.splice_dx, 0.0);
         assert!(!tracker.banner_visible(&state));
 
-        // A divergence AT the splice point is reported.
         state.play_coords[9][0] = 0.0;
         state.play_coords[7][0] = 0.5;
         state.arm_generation += 1;
@@ -468,7 +393,6 @@ mod tests {
         assert_eq!(tracker.splice_dx, 0.5);
         assert!(tracker.banner_visible(&state));
 
-        // An earlier transient that heals before the splice does not banner.
         state.play_coords[7][0] = 0.0;
         state.play_coords[4][0] = 0.5;
         state.arm_generation += 1;
@@ -479,17 +403,12 @@ mod tests {
         assert_eq!(tracker.splice_dx, 0.0);
         assert!(!tracker.banner_visible(&state));
 
-        // Before the next frame's scan, the next arm must not flash the prior
-        // attempt's warning.
         state.arm_generation += 1;
         assert!(!tracker.banner_visible(&state));
     }
 
     #[test]
     fn cont_banner_stays_clear_while_head_crosses_a_transient() {
-        // The UI scans every frame while the catch-up replay advances, so the
-        // playback head spends polls inside transients; the splice verdict must
-        // stay clear at every step until the splice itself is covered.
         let mut tracker = DriftTracker::default();
         let mut state = tas_shared::zeroed_boxed();
         state.mode = TasMode::Play as u32;

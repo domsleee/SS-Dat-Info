@@ -1,16 +1,3 @@
-//! The menu as text and the menu command channel, for agents:
-//!
-//! ```text
-//! tas_test menu                       print the document (one JSON line)
-//! tas_test menu activate <id|label>   focus that item, then Enter on it
-//! tas_test menu focus <id|label>      just move the cursor there
-//! tas_test menu up|down|left|right    move the cursor; `trigger` = Enter
-//! ```
-//!
-//! A command is executed by the DLL on the menu thread through the game's own
-//! entry points. This waits for the ack, then for the document to settle, and
-//! prints `{"result":..,"doc":..}`; the exit code is 0 on ok.
-
 use std::time::{Duration, Instant};
 
 use tas_shared::TasSharedMemoryClient;
@@ -28,9 +15,6 @@ pub fn wait_for_ack(client: &TasSharedMemoryClient, seq: u32) -> Option<u32> {
     None
 }
 
-/// The page id named by a menu document (`{"screen":"ID_...","sel":..}`).
-/// Screen ids are C identifiers (no quotes or escapes), so a prefix scan is
-/// exact — no JSON parser needed for this one field.
 pub fn screen_in_doc(doc: &str) -> Option<String> {
     let rest = doc.split_once("\"screen\":\"")?.1;
     let id = rest.split_once('"')?.0;
@@ -40,8 +24,6 @@ pub fn screen_in_doc(doc: &str) -> Option<String> {
     Some(id.to_string())
 }
 
-/// The document can be momentarily unavailable while the DLL is writing it or
-/// the page is in transition, so retry briefly before calling it "no menu".
 fn read_doc(client: &TasSharedMemoryClient) -> Option<String> {
     let t = Instant::now();
     loop {
@@ -55,12 +37,10 @@ fn read_doc(client: &TasSharedMemoryClient) -> Option<String> {
     }
 }
 
-/// The page the published document names, if any.
 pub fn current_screen(client: &TasSharedMemoryClient) -> Option<String> {
     tas_shared::menu_doc(client.state()).and_then(|doc| screen_in_doc(&doc))
 }
 
-/// Wait until the published document names `screen`.
 pub fn wait_for_screen(
     client: &TasSharedMemoryClient,
     screen: &str,
@@ -83,8 +63,6 @@ pub fn wait_for_screen(
     ))
 }
 
-/// Wait for the document to change and then hold still for 400 ms (a page
-/// transition takes ~1-2 s); give up on "no change" after 1.5 s; cap at 4 s.
 fn wait_for_settle(client: &TasSharedMemoryClient, before: &Option<String>) {
     let t1 = Instant::now();
     let mut last = before.clone();
@@ -132,21 +110,13 @@ pub fn run(sub: Option<&str>, target: Option<&str>) -> bool {
     }
     let before = read_doc(&client);
     let Some(before_doc) = before.as_deref() else {
-        // Nobody consumes commands outside a menu (the hook runs from the
-        // menu's own per-frame update), so say so at once.
         println!("{{\"result\":\"no menu\",\"doc\":null}}");
         return false;
     };
-    // The screen comes from the same document the command will act on, not a
-    // separate read: doc and screen publish together, so parsing here is one
-    // coherent snapshot. A doc without a screen id is unusable — refuse
-    // rather than submitting an unchecked (empty-screen) command.
     let Some(screen) = screen_in_doc(before_doc) else {
         println!("{{\"result\":\"unstable\",\"doc\":{}}}", before_doc);
         return false;
     };
-    // The command names the page it was read from, so it is refused rather
-    // than executed if the menu moves on first.
     let seq = match tas_shared::menu_command_submit(client.state_mut(), kind, target, &screen) {
         Ok(seq) => seq,
         Err(tas_shared::MenuSubmitError::Busy) => {
@@ -172,8 +142,6 @@ pub fn run(sub: Option<&str>, target: Option<&str>) -> bool {
     ok
 }
 
-/// One parsed menu document: the screen id plus its items' published ids and
-/// labels. Only the fields navigation needs.
 #[derive(serde::Deserialize)]
 struct MenuDocLite {
     screen: String,
@@ -189,10 +157,6 @@ struct MenuDocItemLite {
     label: String,
 }
 
-/// Find an id or label on the live page (case-insensitive, trimmed), activate
-/// its published id (falling back to the label when the item has none — the
-/// DLL matches either) and wait for the ack. Returns the document the command
-/// was issued against.
 pub fn activate(
     client: &mut TasSharedMemoryClient,
     target: &str,
@@ -241,10 +205,6 @@ pub fn activate(
     Ok(before)
 }
 
-/// Activate `target` and wait until the menu publishes `expect_screen`. The
-/// DLL republishes the page in the same menu frame that runs the command, so
-/// this returns as soon as the result is visible. A command that leaves the
-/// document unchanged (the item already had focus) is accepted after 300 ms.
 pub fn activate_and_wait(
     client: &mut TasSharedMemoryClient,
     target: &str,

@@ -1,9 +1,3 @@
-//! Flag parsing shared by every mode.
-//!
-//! One parser so every mode rejects what it does not understand: an unknown
-//! flag, a missing value or a non-numeric value is an error (exit 2), never a
-//! silently substituted default.
-
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -13,7 +7,6 @@ pub struct Spec {
     values: usize,
 }
 
-/// A flag that takes one value, e.g. `--iterations 5` / `-n 5`.
 pub const fn flag(name: &'static str, alias: Option<&'static str>) -> Spec {
     Spec {
         name,
@@ -22,7 +15,6 @@ pub const fn flag(name: &'static str, alias: Option<&'static str>) -> Spec {
     }
 }
 
-/// A flag that takes no value, e.g. `--verbose`.
 pub const fn switch(name: &'static str, alias: Option<&'static str>) -> Spec {
     Spec {
         name,
@@ -31,7 +23,6 @@ pub const fn switch(name: &'static str, alias: Option<&'static str>) -> Spec {
     }
 }
 
-/// A flag that takes two values, e.g. `--at X Y`.
 pub const fn pair(name: &'static str) -> Spec {
     Spec {
         name,
@@ -46,7 +37,6 @@ pub struct Flags {
     pub positional: Vec<String>,
 }
 
-/// Parse `args` against `specs`, allowing up to `max_positional` bare arguments.
 pub fn parse(args: &[String], specs: &[Spec], max_positional: usize) -> Result<Flags, String> {
     let mut flags = Flags::default();
     let mut i = 0;
@@ -85,7 +75,6 @@ impl Flags {
         self.given.iter().any(|(n, _)| *n == name)
     }
 
-    /// The last value given for `name` (later occurrences win).
     pub fn value(&self, name: &str) -> Option<&str> {
         self.values(name)
             .and_then(|v| v.first())
@@ -100,7 +89,6 @@ impl Flags {
             .map(|(_, v)| v.as_slice())
     }
 
-    /// Numeric flag with a default when absent; a non-numeric value is an error.
     pub fn num<T: FromStr>(&self, name: &str, default: T) -> Result<T, String> {
         match self.value(name) {
             None => Ok(default),
@@ -108,7 +96,6 @@ impl Flags {
         }
     }
 
-    /// Numeric positional argument, `None` when absent.
     pub fn positional_num<T: FromStr>(&self, index: usize) -> Result<Option<T>, String> {
         match self.positional.get(index) {
             None => Ok(None),
@@ -122,7 +109,6 @@ fn parse_num<T: FromStr>(what: &str, raw: &str) -> Result<T, String> {
         .map_err(|_| format!("{what}: expected a number, got '{raw}'"))
 }
 
-/// Report a command-line problem and exit 2.
 pub fn usage_error(message: impl Display) -> ! {
     eprintln!("ERROR: {message}");
     std::process::exit(2)

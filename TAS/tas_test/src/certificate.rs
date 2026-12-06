@@ -1,6 +1,3 @@
-//! Determinism certificate: a JSON artifact summarizing a regression or
-//! acceptance run, for CI traceability.
-
 use std::path::Path;
 
 use serde::Serialize;

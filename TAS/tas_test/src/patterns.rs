@@ -1,22 +1,11 @@
-//! Steering pattern DSL.
-//!
-//! Pattern string: sequence of characters mapped to input masks.
-//!   L = LEFT (0x01), R = RIGHT (0x02), U = UP (0x04), D = DOWN (0x08)
-//!   J = JUMP (0x10), S = SHIFT (0x20), N = neutral (0x00)
-//!
-//! Each character becomes a "hold" phase of `hold_ticks` duration.
-
 use tas_shared::input_bits;
 
-/// A single step in a steering pattern.
 #[derive(Debug, Clone)]
 pub struct PatternStep {
     pub mask: u8,
-    /// Cumulative tick at which this step ends.
     pub stop_tick: u32,
 }
 
-/// Default hold duration per pattern character (ticks).
 pub const DEFAULT_HOLD_TICKS: u32 = 56;
 
 fn char_to_mask(ch: char) -> u8 {
@@ -32,7 +21,6 @@ fn char_to_mask(ch: char) -> u8 {
     }
 }
 
-/// Build steps from a pattern string, `hold_ticks` per character.
 pub fn build_from_pattern(pattern: &str, hold_ticks: u32) -> Vec<PatternStep> {
     let mut steps = Vec::new();
     let mut stop = 0u32;
@@ -48,7 +36,6 @@ pub fn build_from_pattern(pattern: &str, hold_ticks: u32) -> Vec<PatternStep> {
     steps
 }
 
-/// Build steps from explicit `(mask, ticks)` holds.
 pub fn build_from_explicit(defs: &[(u8, u32)]) -> Vec<PatternStep> {
     let mut steps = Vec::new();
     let mut stop = 0u32;
@@ -62,7 +49,6 @@ pub fn build_from_explicit(defs: &[(u8, u32)]) -> Vec<PatternStep> {
     steps
 }
 
-/// `steps` followed by `ticks` of neutral input.
 pub fn with_neutral_tail(mut steps: Vec<PatternStep>, ticks: u32) -> Vec<PatternStep> {
     let stop_tick = total_ticks(&steps) + ticks;
     steps.push(PatternStep {
@@ -72,14 +58,10 @@ pub fn with_neutral_tail(mut steps: Vec<PatternStep>, ticks: u32) -> Vec<Pattern
     steps
 }
 
-/// Total duration of a step sequence in ticks.
 pub fn total_ticks(steps: &[PatternStep]) -> u32 {
     steps.last().map(|s| s.stop_tick).unwrap_or(0)
 }
 
-/// Compare the captured sequence with the requested 100 Hz input schedule.
-/// Ignore only the initial arm-to-drive offset; every subsequent edge, including
-/// the final release, must arrive within tolerance. Call after capturing a tail.
 pub fn verify_capture(steps: &[PatternStep], log: &[u8], tolerance: u32) -> Result<(), String> {
     let mut expected = Vec::new();
     let mut tick = 0;
@@ -111,9 +93,6 @@ pub fn verify_capture(steps: &[PatternStep], log: &[u8], tolerance: u32) -> Resu
         ));
     }
     let offset = actual[0].0 as i64 - expected[0].0 as i64;
-    // HID/game dispatch can split a multi-key change across adjacent ticks.
-    // Compare each key's edges, sharing ONE time origin across all keys: this
-    // permits delivery skew, not dropped keys, extra presses or shortened holds.
     for bit in 0..8 {
         let edges = |changes: &[(u32, u8)]| {
             let mut previous = false;
@@ -217,7 +196,7 @@ mod tests {
     #[test]
     fn test_total_ticks_matches_last_stop() {
         let steps = build_from_pattern("LRL", 56);
-        assert_eq!(total_ticks(&steps), 168); // 3 * 56
+        assert_eq!(total_ticks(&steps), 168);
     }
 
     #[test]

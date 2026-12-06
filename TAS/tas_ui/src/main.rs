@@ -29,14 +29,12 @@ use eframe::egui;
 use app::TasApp;
 
 fn main() -> eframe::Result {
-    // Reject unsafe automation setup before opening any user history/settings.
     if std::env::var_os("SSB_INTERFACE_E2E_RECORDING").is_some()
         && std::env::var_os("SSB_INTERFACE_DATA_DIR").is_none()
     {
         eprintln!("UI E2E setup requires an isolated SSB_INTERFACE_DATA_DIR");
         std::process::exit(1);
     }
-    // Single-instance guard via a named Windows mutex.
     let instance = single_instance::SingleInstance::new("SSBInterface").unwrap();
     if !instance.is_single() {
         eprintln!("SSB Interface is already running.");
@@ -44,8 +42,6 @@ fn main() -> eframe::Result {
         std::process::exit(0);
     }
 
-    // 1100 px wide so the transport row, with `from:` visible beside the
-    // 280 px history rail, does not clip Redo or the speed presets.
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 680.0]),
         ..Default::default()
@@ -54,9 +50,7 @@ fn main() -> eframe::Result {
         "SSB Interface",
         options,
         Box::new(|cc| {
-            // Force dark theme regardless of OS setting
             cc.egui_ctx.set_theme(egui::Theme::Dark);
-            // The window is still hidden here, so it never shows a light title bar.
             if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(cc) {
                 if let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() {
                     win32::set_dark_title_bar(h.hwnd.get() as *mut std::ffi::c_void);
@@ -70,41 +64,34 @@ fn main() -> eframe::Result {
             let widget_active = egui::Color32::from_gray(40);
             let subtle_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_gray(50));
 
-            // Panel and window backgrounds
             visuals.panel_fill = dark_bg;
             visuals.window_fill = dark_bg;
             visuals.extreme_bg_color = egui::Color32::from_gray(10);
             visuals.faint_bg_color = egui::Color32::from_gray(30);
             visuals.code_bg_color = egui::Color32::from_gray(30);
 
-            // Non-interactive widgets (labels, separators)
             visuals.widgets.noninteractive.bg_fill = dark_bg;
             visuals.widgets.noninteractive.weak_bg_fill = dark_bg;
             visuals.widgets.noninteractive.bg_stroke =
                 egui::Stroke::new(1.0_f32, egui::Color32::from_gray(40));
 
-            // Inactive widgets (buttons, combo boxes, collapsing headers)
             visuals.widgets.inactive.bg_fill = widget_bg;
             visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_gray(30);
             visuals.widgets.inactive.bg_stroke = subtle_stroke;
 
-            // Hovered widgets
             visuals.widgets.hovered.bg_fill = widget_hover;
             visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_gray(38);
             visuals.widgets.hovered.bg_stroke =
                 egui::Stroke::new(1.0_f32, egui::Color32::from_gray(70));
 
-            // Active (pressed) widgets
             visuals.widgets.active.bg_fill = widget_active;
             visuals.widgets.active.weak_bg_fill = egui::Color32::from_gray(35);
             visuals.widgets.active.bg_stroke =
                 egui::Stroke::new(1.0_f32, egui::Color32::from_gray(80));
 
-            // Open widgets (dropdowns)
             visuals.widgets.open.bg_fill = egui::Color32::from_gray(30);
             visuals.widgets.open.weak_bg_fill = egui::Color32::from_gray(28);
 
-            // Window decoration
             visuals.window_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_gray(40));
 
             cc.egui_ctx.set_visuals_of(egui::Theme::Dark, visuals);
@@ -129,7 +116,6 @@ mod tests {
         use tas_shared::{TAS_RENDERER_DIRECTX7, TAS_RENDERER_OPENGL};
 
         let mut app = test_app();
-        // Live game runs Vincent/DirectX7.
         app.history.list.set_live_stamps(recording::IdentityStamps {
             renderer_id: Some(TAS_RENDERER_DIRECTX7),
             fpu_control_word: Some(0x007F),
@@ -138,8 +124,6 @@ mod tests {
             input_model: None,
             trajectory_ticks: None,
         });
-        // A Keith/OpenGL file is loaded: the buffer and its history entry
-        // carry the file's stamps, not the live game's.
         let mut file_state = tas_shared::zeroed_boxed();
         file_state.recorded_count = 4;
         let keith = recording::IdentityStamps {
@@ -156,8 +140,6 @@ mod tests {
             Some(keith.clone()),
         ));
         assert_eq!(app.history.list.entries().last().unwrap().stamps, keith);
-        // Restore the entry as the UI does, then save a copy: the file must
-        // keep saying Keith/OpenGL even though the game runs Vincent/DX7.
         app.adopt_selected_entry_stamps();
         assert_eq!(app.take.identity.stamps, Some(keith.clone()));
         let path =
@@ -167,7 +149,6 @@ mod tests {
         let meta = recording::RecordingFile::read_metadata(&path).unwrap();
         assert_eq!(meta.renderer.as_deref(), Some("OpenGL"));
         assert_eq!(meta.character.as_deref(), Some("Keith"));
-        // An edit derived from the loaded take keeps its identity too.
         assert!(app.history.list.push_snapshot_data_with_session(
             recording::RecordingSnapshot::from_state(&file_state),
             "Edited inputs",
@@ -179,9 +160,6 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// An input edit cuts the take's judged trajectory at its first changed
-    /// tick; later edits only move it earlier. The history entry and the
-    /// PLAY watcher both get it.
     #[test]
     fn an_input_edit_limits_the_judged_trajectory() {
         use input_script::InputEvent;
@@ -238,9 +216,6 @@ mod tests {
         );
     }
 
-    /// A UI opened on the take the DLL kept takes the stamps of the history
-    /// entry holding it, edit limit and track included; another take gets
-    /// none.
     #[test]
     fn a_reopened_ui_takes_the_stamps_of_the_entry_holding_the_take() {
         for same_take in [true, false] {
@@ -285,8 +260,6 @@ mod tests {
         }
     }
 
-    /// At a CONT splice the replayed prefix becomes the new take's
-    /// trajectory, so an edit before the splice leaves nothing stale.
     #[test]
     fn a_cont_splice_adopts_the_replayed_prefix() {
         let mut app = test_app();
@@ -300,13 +273,11 @@ mod tests {
                 [t as f32, 0.0, 0.0]
             };
         }
-        // Live gate 12; the replay departs from the recording at gate+30.
         s.gate_index = 12;
         for k in 0..90 {
             let y = if k < 30 { 0.0 } else { 1.0 };
             s.play_coords[12 + k] = [(10 + k) as f32, y, 0.0];
         }
-        // The splice fired: REC, and the DLL has cleared continue_from_frame.
         s.mode = TasMode::Rec as u32;
         s.continue_from_frame = 0;
         app.conn.shared = Some(shared);
@@ -361,7 +332,6 @@ mod tests {
         assert!(stop_is_acknowledged(TasMode::Off as u32, true));
     }
 
-    /// Test constructor: creates TasApp without shared memory or Pico.
     fn test_app() -> TasApp {
         let mut app = TasApp::blank(settings::Settings {
             history_cap: 64,
@@ -372,8 +342,6 @@ mod tests {
         app
     }
 
-    /// An app connected to an idle DLL in a ticking level holding `recorded`
-    /// ticks: the state in which the REC / PLAY / CONT buttons are enabled.
     fn idle_in_level_app(recorded: u32) -> TasApp {
         let mut app = test_app();
         let mut shared = TasSharedMemoryClient::new_test_mapping();
@@ -383,8 +351,6 @@ mod tests {
         app.conn.cycle_advance_at = std::time::Instant::now();
         app
     }
-
-    // ===== App startup without DLL =====
 
     #[test]
     fn app_starts_without_dll() {
@@ -439,8 +405,6 @@ mod tests {
         }
     }
 
-    // ===== Speed edge values =====
-
     #[test]
     fn playback_speed_defaults_to_1x() {
         let app = test_app();
@@ -462,9 +426,6 @@ mod tests {
 
     #[test]
     fn playback_speed_normalizer_resets_dropped_presets() {
-        // 0.01x, 0.05x and 4x are not preset buttons — any persisted setting
-        // at those values should fall back to 1x. (0.25x is a valid preset,
-        // covered by playback_speed_normalizer_keeps_valid_presets.)
         assert!((normalize_playback_speed(0.01) - 1.0).abs() < 0.001);
         assert!((normalize_playback_speed(0.05) - 1.0).abs() < 0.001);
         assert!((normalize_playback_speed(4.0) - 1.0).abs() < 0.001);
@@ -487,7 +448,6 @@ mod tests {
         state.race_finish_valid = valid as u32;
         state.race_finish_time_bits = seconds.to_bits();
         state.fpu_control_word = 0x027F;
-        // The DLL's seqlock: even when stable, two steps per finish.
         state
             .race_finish_seq
             .store(seq * 2, std::sync::atomic::Ordering::Release);
@@ -497,12 +457,10 @@ mod tests {
     fn only_a_rec_finish_after_rec_began_stops_the_take() {
         let mut app = test_app();
         app.conn.shared = Some(TasSharedMemoryClient::new_test_mapping());
-        // A finish from before REC began (a CONT prefix's replay).
         finish(&mut app, 1, 900, TasMode::Rec, true, 9.0);
         app.session.finish.seen_seq = 1;
         app.watch_finish_line();
         assert_eq!(app.session.finish.at_tick, None);
-        // A replay's finish.
         finish(&mut app, 2, 950, TasMode::Play, true, 9.5);
         app.watch_finish_line();
         assert_eq!(app.session.finish.at_tick, None);
@@ -521,7 +479,6 @@ mod tests {
             TasCommand::Stop as u32
         );
 
-        // Latched: a later finish doesn't move it.
         finish(&mut app, 4, 7000, TasMode::Rec, true, 70.0);
         app.watch_finish_line();
         assert_eq!(app.session.finish.at_tick, Some(5843));

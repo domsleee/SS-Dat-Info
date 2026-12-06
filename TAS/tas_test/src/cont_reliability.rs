@@ -1,8 +1,3 @@
-//! CONT reliability test: repeated long-offset continue splices.
-//!
-//! Validates that `ARM_CONTINUE` reliably reaches the REC splice at a large
-//! frame offset without introducing drift in the replayed prefix.
-
 use crate::{drift, harness, replay};
 use std::thread;
 use std::time::Duration;
@@ -15,10 +10,7 @@ const FORWARD_EPS_Z: f32 = 1e-4;
 pub struct ContCycleResult {
     pub iteration: u32,
     pub spliced: bool,
-    /// F5 rerolls needed before the replay was accepted (0 = first try).
     pub rerolls: u32,
-    /// Wall-clock ms from initiating the CONT (restart) to the splice,
-    /// including any rerolls: what the user waits through.
     pub resume_ms: f64,
     pub mode_rec_after_splice: bool,
     pub replay_coverage_ok: bool,
@@ -57,7 +49,6 @@ pub struct ContReliabilityReport {
 
 impl ContReliabilityReport {
     pub fn all_pass(&self) -> bool {
-        // `.all()` is vacuously true on an empty set; require at least one cycle.
         !self.results.is_empty() && self.results.iter().all(ContCycleResult::is_clean)
     }
 
@@ -224,7 +215,6 @@ fn analyze_prefix_coords(coords: &[[f32; 3]], frame_count: u32) -> PrefixCoordSt
 
     let net_z = (coords[n - 1][2] - coords[0][2]) as f64;
     let z_range = (max_z - min_z) as f64;
-    // Carving causes local backward deltas, so gate on net forward travel.
     let forward_only_ok = net_z > 0.0 && z_range > 1.0 && forward_steps > 0;
 
     PrefixCoordStats {
@@ -262,8 +252,6 @@ fn restore_baseline(
 ) {
     let count = baseline_ticks as usize;
     let state = client.state_mut();
-    // A CONT's splice converts the take in place; the next cycle must replay
-    // the baseline in its own model.
     state.input_model = baseline_model;
     state.input_log[..count].copy_from_slice(baseline_input);
     for i in count..TAS_MAX_TICKS {
@@ -276,9 +264,6 @@ fn restore_baseline(
     state.recorded_count = baseline_ticks;
 }
 
-/// Judge one completed CONT cycle. A splice past the gate is aligned, so
-/// coverage and drift are measured from each side's gate; a splice inside the
-/// countdown is compared index against index.
 fn assess_splice(
     client: &TasSharedMemoryClient,
     iteration: u32,
@@ -289,8 +274,6 @@ fn assess_splice(
 ) -> ContCycleResult {
     let state = client.state();
     let playback_pos_at_splice = state.playback_pos;
-    // A splice inside the countdown fires at its raw index (the DLL has
-    // nothing to align there), so only a splice past the gate is shifted.
     let aligned =
         state.gate_align_rec > 0 && state.gate_index > 0 && splice_frame > state.gate_align_rec;
     let (rec_gate, play_gate) = if aligned {
@@ -313,14 +296,7 @@ fn assess_splice(
         drift::compute_drift(state, assessed_prefix)
     };
     let prefix_stats = analyze_prefix_coords(&state.play_coords, assessed_prefix);
-    // The progress check stops a stationary prefix passing the drift check
-    // vacuously. Near the gate the recording has not moved forward yet either,
-    // so a prefix the recording itself did not progress through is exempt -
-    // but only when the recording moves at all: a capture that never leaves
-    // the spawn is broken, not early.
     let recorded_moves = analyze_prefix_coords(&state.rec_coords, splice_frame).forward_only_ok;
-    // The whole source recording, not the live buffer: a splice inside the
-    // countdown truncates that to a prefix that has not moved yet.
     let recording_has_gate = tas_shared::align::detect_first_moving(
         baseline_rec_coords,
         baseline_rec_coords.len() as u32,
@@ -466,8 +442,6 @@ pub fn run(
             baseline_model,
         );
         client.state_mut().playback_speed = speed;
-        // The DLL drops to this speed atomically at the splice, so the
-        // post-splice recorded_count overshoot stays near zero.
         client.state_mut().cont_resume_speed = 1.0;
         let resume_t0 = std::time::Instant::now();
         let splice_result = harness::restart_continue_and_splice_inprocess(

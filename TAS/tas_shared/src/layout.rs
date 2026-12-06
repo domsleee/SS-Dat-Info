@@ -1,10 +1,3 @@
-//! The wire layout pinned field by field: each entry fixes a field's type
-//! and offset at compile time, and every field must be listed. The test
-//! builds the manifest from these pins and compares it with
-//! `shared_layout.txt`, which TAS_Helper's test_shared_layout.cpp checks the
-//! C++ side against. On any change: bump `TAS_SHARED_VERSION` and update
-//! both sides' pins and the manifest.
-
 use std::sync::atomic::AtomicU32;
 
 use crate::state::*;
@@ -16,7 +9,6 @@ macro_rules! pin_layout {
                 std::mem::size_of::<$s>() == $size && std::mem::align_of::<$s>() == $align,
                 concat!(stringify!($s), " size changed: bump TAS_SHARED_VERSION, update the pins")
             );
-            // No `..`: a field missing from the list does not compile.
             const _: fn(&$s) = |s| {
                 let $s { $($f: _,)* } = s;
             };
@@ -25,7 +17,6 @@ macro_rules! pin_layout {
                     std::mem::offset_of!($s, $f) == $off,
                     concat!(stringify!($s), ".", stringify!($f), " moved: bump TAS_SHARED_VERSION, update the pins")
                 );
-                // The field's type and array shape.
                 const _: fn(&$s) -> &$t = |s| &s.$f;
             )*
         )*
@@ -163,7 +154,6 @@ mod tests {
     use super::*;
     use crate::*;
 
-    /// Wire type names, in the manifest's spelling.
     pub(super) trait Wire {
         fn name() -> String;
     }
@@ -184,7 +174,6 @@ mod tests {
         }
     }
 
-    /// The values both sides define, under their C++ names.
     fn manifest_consts() -> Vec<String> {
         macro_rules! consts {
             ($($name:ident $(= $value:expr)?),* $(,)?) => {
@@ -285,9 +274,6 @@ mod tests {
         lines
     }
 
-    /// Both sides map the same bytes, so a field that moves or changes type on
-    /// one side only is read as garbage by the other. The pins above fix this
-    /// side; the shared manifest makes CI compare it with the C++ side.
     #[test]
     fn layout_matches_the_manifest() {
         let ours: Vec<String> = manifest_layout()

@@ -1,6 +1,3 @@
-//! PLAY and CONT refuse a take that cannot match the live game, on every
-//! path that arms, and send nothing.
-
 use super::*;
 use crate::win32::{VK_F10, VK_F12};
 use tas_shared::{TAS_CHARACTER_KEITH, TAS_CHARACTER_UNKNOWN, TAS_CHARACTER_VINCENT};
@@ -9,7 +6,6 @@ use tas_shared::{TAS_CHARACTER_KEITH, TAS_CHARACTER_UNKNOWN, TAS_CHARACTER_VINCE
 enum Path {
     Button,
     Key,
-    /// F10 / F12 polled globally while the game has focus.
     GlobalKey,
 }
 
@@ -33,8 +29,6 @@ fn arm(h: &mut Harness, play: bool, path: Path) {
     h.frames(2);
 }
 
-/// What an arm would have sent: commands taken, ownership requested, a
-/// command left in the slot, a controller.
 fn sent(h: &Harness) -> (usize, u32, u32, bool) {
     let s = h.state();
     (
@@ -48,9 +42,6 @@ fn sent(h: &Harness) -> (usize, u32, u32, bool) {
 
 type Change = fn(&mut FakeGame);
 
-/// A take from another track, rider or x87 precision is refused by the
-/// PLAY and CONT buttons, F10 / F12 in the window and F10 / F12 in the game,
-/// before anything reaches the DLL. Unknown on the live side still arms.
 #[test]
 fn a_take_that_cannot_match_is_refused_on_every_path() {
     let mut h = Harness::with_standard_take();
@@ -92,7 +83,6 @@ fn a_take_that_cannot_match_is_refused_on_every_path() {
         h.frames(2);
     }
 
-    // Unknown cannot prove a mismatch.
     let mut game = h.game();
     game.unresolve_level();
     game.set_rider(TAS_CHARACTER_UNKNOWN, u32::MAX);

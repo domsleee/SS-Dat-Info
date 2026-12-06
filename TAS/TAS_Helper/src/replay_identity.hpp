@@ -1,37 +1,23 @@
 #pragma once
 #include <cstdint>
 
-// Who owns a replay recorder (pure logic, tested in tests/test_replay_capture.cpp).
-//
-// Rider classes in Supreme_Game.dll (RTTI):
-//   Player        - the keyboard-driven rider (the base class itself)
-//   Ghost_Player  - Time Attack TOP5 ghosts and the guide rider
-//   AI_Player     - computer riders
-//   Net_Player    - network riders
-// A recorder links to its owner at +0x84 and the owner links back at +0x14C
-// (the player update pushes [player+0x14C] every tick). A recorder is the
-// human's iff its owner is a Player and the back-link still points at it,
-// which rejects dead recorders and garbage owners.
-
 struct ReplayIdentityTrace {
-    uint32_t owner = 0;           // [recorder + 0x84]
-    uint32_t owner_vtable = 0;    // [owner]
-    uint32_t owner_recorder = 0;  // [owner + 0x14C]
+    uint32_t owner = 0;
+    uint32_t owner_vtable = 0;
+    uint32_t owner_recorder = 0;
 };
 
 enum ReplayOwnerKind : uint32_t {
-    OWNER_UNREADABLE = 0,  // recorder / owner pointer not a usable address
-    OWNER_UNLINKED = 1,    // owner does not (any more) point at this recorder
-    OWNER_OTHER = 3,       // ghost / AI / net / unknown class
-    OWNER_HUMAN = 4,       // Player, linked: the recorder to follow
+    OWNER_UNREADABLE = 0,
+    OWNER_UNLINKED = 1,
+    OWNER_OTHER = 3,
+    OWNER_HUMAN = 4,
 };
 
 static constexpr uint32_t REPLAY_IDENTITY_RECORDER_OWNER = 0x84;
 static constexpr uint32_t REPLAY_IDENTITY_PLAYER_RECORDER = 0x14C;
 static constexpr uint32_t REPLAY_IDENTITY_MIN_PTR = 0x10000;
 
-// `player_vtable` is the live Player vtable (SG + RVA; 0 = unresolved).
-// `read(addr)` returns the u32 at `addr` or 0 when unreadable.
 template <class ReadU32>
 inline ReplayOwnerKind ClassifyRecorderOwner(uint32_t recorder, uint32_t player_vtable,
                                              ReadU32 read, ReplayIdentityTrace* trace) {

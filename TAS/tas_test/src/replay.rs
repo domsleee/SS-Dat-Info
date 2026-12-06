@@ -1,7 +1,3 @@
-//! Replay mode: load a .tasrec file and play it back N times, checking drift each time.
-//!
-//! Usage: tas_test replay <path.tasrec> [--iterations N] [--verbose]
-
 use serde::Deserialize;
 use serde_json::Value;
 use tas_shared::{TasSharedMemoryClient, TAS_MAX_TICKS};
@@ -14,7 +10,6 @@ pub struct RecordingMetadata {
     pub recorded_count: u32,
     #[serde(default)]
     pub notes: String,
-    /// TAS_INPUT_MODEL_*; absent in takes from before the held model.
     #[serde(default)]
     pub input_model: Option<u32>,
 }
@@ -40,8 +35,6 @@ pub fn load_tasrec(path: &std::path::Path) -> Result<LoadedRecording, String> {
         return Err(format!("Recording too long: {} ticks", count));
     }
 
-    // The harness replays coordinates: a file without them is unusable here
-    // (the UI loads such legacy files with zeroed coords instead).
     let body = tas_codec::decode_body(&data, meta_len, count, true)?;
 
     Ok(LoadedRecording {
@@ -64,7 +57,6 @@ pub fn save_tasrec(
     tas_codec::save_atomic(path, &data)
 }
 
-/// Write loaded recording into shared memory state.
 pub fn write_to_shared(client: &mut TasSharedMemoryClient, rec: &LoadedRecording) {
     let state = client.state_mut();
     let count = rec.count as usize;
@@ -95,7 +87,6 @@ pub struct ReplayResult {
 }
 
 impl ReplayResult {
-    /// Any non-zero drift on any axis (Y included).
     pub fn has_drift(&self) -> bool {
         self.max_drift_x > 0.0 || self.max_drift_y > 0.0 || self.max_drift_z > 0.0
     }
@@ -137,9 +128,6 @@ impl ReplayReport {
         }
 
         println!();
-        // Report the same thing the caller's verdict is built from: an
-        // iteration that never played reports 0.0 drift over zero frames, so
-        // a drift-only headline would read as a pass on a run that failed.
         let incomplete = self
             .results
             .iter()
@@ -179,17 +167,12 @@ pub fn run(path: &str, iterations: u32, verbose: bool) -> ReplayReport {
         println!("Notes: {}", rec.meta.notes);
     }
 
-    // Count steering transitions for info
     let transitions = drift::count_transitions(&rec.input_log, rec.count as usize);
     println!("Input transitions: {}", transitions);
 
     let mut client = harness::ensure_game_running();
     harness::print_status(&client);
 
-    // The recording must belong to the live track: on the wrong track the
-    // aligned watcher can never accept and burns its whole retry budget. The
-    // harness has already waited for the level to resolve (or exited), so an
-    // unresolved level here means `TAS_TEST_LEVEL=any` bypassed the guard.
     match tas_shared::resolved_level_id(client.state()) {
         Some(id) => {
             if let Err(msg) = tas_shared::level::check_recording_matches_live(path, id) {
@@ -202,7 +185,6 @@ pub fn run(path: &str, iterations: u32, verbose: bool) -> ReplayReport {
         }
     }
 
-    // Write recording data into shared memory
     write_to_shared(&mut client, &rec);
 
     let mut results = Vec::new();
@@ -210,7 +192,6 @@ pub fn run(path: &str, iterations: u32, verbose: bool) -> ReplayReport {
     for i in 1..=iterations {
         println!("\n--- Iteration {}/{} ---", i, iterations);
 
-        // Focus game for full framerate playback
         harness::focus_game();
 
         let alignment = harness::restart_play_aligned_inprocess(&mut client);
@@ -245,8 +226,6 @@ pub fn run(path: &str, iterations: u32, verbose: bool) -> ReplayReport {
                 d.max_drift_z,
                 d.max_drift_frame_z
             );
-            // The first bit-level divergence tells a sudden rotation mismatch
-            // at the start from a gradual one.
             let (_, first) = drift::bit_mismatches(
                 &state.rec_coords,
                 &state.play_coords,
@@ -272,7 +251,6 @@ pub fn run(path: &str, iterations: u32, verbose: bool) -> ReplayReport {
 
         results.push(r);
 
-        // Re-write recording data (playback may have modified shared state)
         write_to_shared(&mut client, &rec);
     }
 

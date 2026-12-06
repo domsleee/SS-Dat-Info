@@ -1,11 +1,3 @@
-//! A `continue_from_frame` that lands in shared memory during a PLAIN PLAY must
-//! NOT hijack the replay into REC.
-//!
-//! Arm a normal PLAY, then (as a stray writer would) set the splice marker to
-//! a frame ahead of the playhead. The cycle cave's `g_contArmed` gate only lets a
-//! splice fire for a PLAY entered via ARM_CONTINUE, so the plain replay must
-//! run to completion (PLAY→OFF) and never enter REC.
-
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,7 +5,7 @@ use tas_shared::TasMode;
 
 use crate::harness;
 
-const SPLICE_AT: u32 = 2000; // a frame well within the recording, ahead of the playhead
+const SPLICE_AT: u32 = 2000;
 const REPLAY_SPEED: f32 = 32.0;
 
 pub fn run() -> bool {
@@ -24,7 +16,6 @@ pub fn run() -> bool {
     harness::stop(&mut client);
     thread::sleep(Duration::from_millis(100));
 
-    // Load a real recording so the plain PLAY has frames to replay.
     let loaded = match harness::load_fixture(&mut client, "FE-10065.tasrec") {
         Ok(l) => l,
         Err(e) => {
@@ -40,12 +31,8 @@ pub fn run() -> bool {
         return false;
     }
 
-    // Arm a PLAIN PLAY (ARM_PLAY clears continue_from_frame + leaves the splice
-    // gate closed).
     harness::arm_play(&mut client);
 
-    // Wait until the replay is genuinely running but still BEFORE the splice
-    // frame, then inject the stray marker.
     let t0 = Instant::now();
     loop {
         let pos = client.playback_pos_volatile();
@@ -75,8 +62,6 @@ pub fn run() -> bool {
     );
     client.state_mut().continue_from_frame = SPLICE_AT;
 
-    // Watch the replay cross the splice frame. A hijack flips the mode to REC
-    // at SPLICE_AT; correct behaviour stays PLAY until the recording ends.
     let mut hijacked = false;
     let mut crossed = false;
     let t1 = Instant::now();
@@ -92,10 +77,9 @@ pub fn run() -> bool {
         }
         if pos > SPLICE_AT + 100 {
             crossed = true;
-            break; // safely past the splice frame, still PLAY
+            break;
         }
         if mode != TasMode::Play as u32 {
-            // PLAY ended (reached end of recording) without ever hitting REC.
             crossed = pos >= SPLICE_AT;
             break;
         }

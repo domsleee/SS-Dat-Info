@@ -1,6 +1,3 @@
-//! The `.tasrec` file format: its JSON metadata header, the identity stamps it
-//! carries, and save/load.
-
 use super::RecoverySessionContext;
 use serde::{Deserialize, Serialize};
 use tas_shared::{TasSharedState, TAS_MAX_TICKS};
@@ -11,29 +8,16 @@ pub struct RecordingMetadata {
     pub recorded_count: u32,
     pub timestamp: String,
     pub notes: String,
-    /// Renderer plugin the take was recorded under (`OpenGL`, `DirectX6`, ...).
     #[serde(default)]
     pub renderer: Option<String>,
-    /// Raw x87 control word of the game thread at save time: 0x007F = 24-bit
-    /// (DirectX 6/7), 0x027F = 53-bit (OpenGL/Software2). The physics round
-    /// differently, so a replay under the other mode diverges.
     #[serde(default)]
     pub fpu_control_word: Option<u32>,
-    /// Character the take was recorded as (`Keith`, `Vincent`, ...). The
-    /// physics differ per character, so a replay as someone else diverges.
     #[serde(default)]
     pub character: Option<String>,
-    /// The loadout's stance word at save time (0 / 1); the stance changes
-    /// the trajectory too. `None` = unknown / pre-stamp file.
     #[serde(default)]
     pub stance: Option<u32>,
-    /// TAS_INPUT_MODEL_* of the input: 1 = the held keys each tick's physics
-    /// read. `None` = a file from before the held model, whose masks were
-    /// injected a tick ahead.
     #[serde(default)]
     pub input_model: Option<u32>,
-    /// Leading ticks whose recorded trajectory the input produced; an input
-    /// edit cuts it at the first changed tick. `None` = the whole take.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trajectory_ticks: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,8 +25,6 @@ pub struct RecordingMetadata {
 }
 
 impl RecordingMetadata {
-    /// Canonical rider stamp (see `tas_shared::rider_label`), `None` for
-    /// files saved before the stamp existed.
     pub fn rider_label(&self) -> Option<String> {
         let character = self.character.as_deref()?;
         let stance = self.stance.unwrap_or(u32::MAX);
@@ -53,8 +35,6 @@ impl RecordingMetadata {
         tas_shared::rider_label(id, stance)
     }
 
-    /// Canonical physics-mode stamp (see `tas_shared::physics_mode_label`);
-    /// `None` for files saved before the stamp existed.
     pub fn physics_label(&self) -> Option<String> {
         let id = self
             .renderer
@@ -65,11 +45,6 @@ impl RecordingMetadata {
     }
 }
 
-/// Raw identity stamps of the take a buffer/file/entry holds: the DLL words
-/// the physics and rider labels derive from. `None` = unknown, and unknown
-/// is carried as unknown — never backfilled from the live game (a restored
-/// Keith take saved under a live Vincent session must keep saying Keith,
-/// and a pre-stamp take must keep saying nothing).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct IdentityStamps {
     #[serde(default)]
@@ -80,18 +55,13 @@ pub struct IdentityStamps {
     pub rider_character: Option<u32>,
     #[serde(default)]
     pub rider_stance: Option<u32>,
-    /// TAS_INPUT_MODEL_* of the take's input; None = a take from before the
-    /// held model, which is injected.
     #[serde(default)]
     pub input_model: Option<u32>,
-    /// Leading ticks whose recorded trajectory the input produced (see
-    /// `RecordingMetadata::trajectory_ticks`). `None` = the whole take.
     #[serde(default)]
     pub trajectory_ticks: Option<u32>,
 }
 
 impl IdentityStamps {
-    /// Capture the live DLL words, mapping its unknown sentinels to `None`.
     pub fn from_live(state: &TasSharedState) -> Self {
         Self {
             renderer_id: (state.renderer_id != tas_shared::TAS_RENDERER_UNKNOWN)
@@ -105,15 +75,11 @@ impl IdentityStamps {
         }
     }
 
-    /// The model PLAY must replay this take with.
     pub fn input_model_or_injected(&self) -> u32 {
         self.input_model
             .unwrap_or(tas_shared::TAS_INPUT_MODEL_INJECTED)
     }
 
-    /// Recover the stamps from a file's metadata header. Exact: the header
-    /// stores the same names/words, so a load → save round trip preserves
-    /// them bit-for-bit.
     pub fn from_metadata(meta: &RecordingMetadata) -> Self {
         Self {
             renderer_id: meta
@@ -133,8 +99,6 @@ impl IdentityStamps {
         }
     }
 
-    /// Stamp a file header with these instead of the live DLL words. `None`
-    /// fields write unknown — they never fall back to live.
     pub fn apply_to_metadata(&self, meta: &mut RecordingMetadata) {
         meta.renderer = self.renderer_id.and_then(|id| {
             (id != tas_shared::TAS_RENDERER_UNKNOWN)
@@ -150,7 +114,6 @@ impl IdentityStamps {
         meta.trajectory_ticks = self.trajectory_ticks;
     }
 
-    /// The watcher's limit for this take: u32::MAX = the whole trajectory.
     pub fn trajectory_limit(&self) -> u32 {
         self.trajectory_ticks.unwrap_or(u32::MAX)
     }
@@ -187,10 +150,6 @@ impl RecordingFile {
             recovery_session,
             ..Default::default()
         };
-        // A loaded or restored take carries its own identity: stamp the file
-        // with the take's words, never the live game's. `None` halves stay
-        // unknown rather than falling back to live. A fresh take is stamped
-        // with the live words.
         identity
             .cloned()
             .unwrap_or_else(|| IdentityStamps::from_live(state))
@@ -204,7 +163,6 @@ impl RecordingFile {
         )
     }
 
-    /// Parse only the JSON header of a `.tasrec` (same bounds as `load`).
     pub fn read_metadata(path: &std::path::Path) -> Result<RecordingMetadata, String> {
         let data = tas_codec::read_bounded(path)?;
         let meta_len = tas_codec::header_meta_len(&data)?;
@@ -212,8 +170,6 @@ impl RecordingFile {
             .map_err(|e| format!("{}", e))
     }
 
-    /// Load a take; returns its header. Files from before segments were
-    /// retired still load: serde skips their `segments` list.
     pub fn load(
         state: &mut TasSharedState,
         path: &std::path::Path,
@@ -233,16 +189,11 @@ impl RecordingFile {
         if count > TAS_MAX_TICKS {
             return Err(format!("Recording too long: {} ticks", count));
         }
-        // Legacy files may end after the input log: coordinates stay zeroed.
         let body = tas_codec::decode_body(data, meta_len, count, false)?;
 
-        // Clear and load input log
         state.input_log[..count].copy_from_slice(&body.input_log);
         state.input_log[count..].fill(0);
 
-        // Zero the full coord buffer first: a legacy .tasrec with no coord
-        // block must not inherit the previous recording's coords, which CONT,
-        // drift analysis and re-saves all read.
         state.rec_coords.fill([0.0; 3]);
         state.rec_coords[..count].copy_from_slice(&body.rec_coords);
 
@@ -309,7 +260,6 @@ mod tests {
                 [i as f32, i as f32 * 2.0, i as f32 * 3.0]
             );
         }
-        // Trailing data should be zeroed
         assert_eq!(loaded.input_log[10], 0);
 
         let _ = std::fs::remove_file(&path);
@@ -322,10 +272,6 @@ mod tests {
         assert!(RecordingFile::save(&state, &path, None).is_err());
     }
 
-    /// The rider stamp travels with the file: a Keith take loaded while
-    /// Vincent is on the board warns (the physics differ per character), so
-    /// does the other stance; the same rider stays quiet; an unstamped file
-    /// has no opinion.
     #[test]
     fn recording_file_stamps_and_checks_the_rider() {
         let path = unique_temp_path("rec_rider", "tasrec");
@@ -388,13 +334,11 @@ mod tests {
             tas_shared::TAS_INPUT_MODEL_HELD
         );
 
-        // A loaded take re-saved keeps its own model, not the live one.
         state.input_model = tas_shared::TAS_INPUT_MODEL_INJECTED;
         RecordingFile::save(&state, &path, Some(&stamps)).unwrap();
         let resaved = RecordingFile::read_metadata(&path).unwrap();
         assert_eq!(resaved.input_model, Some(tas_shared::TAS_INPUT_MODEL_HELD));
 
-        // A file from before the field replays as injected.
         let legacy: RecordingMetadata =
             serde_json::from_str(r#"{"version":53,"recorded_count":2,"timestamp":"t","notes":""}"#)
                 .unwrap();
@@ -418,7 +362,6 @@ mod tests {
         assert_eq!(meta.fpu_control_word, Some(0x027F));
         assert_eq!(meta.physics_label().as_deref(), Some("OpenGL/53-bit"));
 
-        // Loading it into a DirectX/24-bit game warns; the same mode stays quiet.
         let mut log = UiLog::default();
         let mut live = tas_shared::zeroed_boxed();
         live.renderer_id = tas_shared::TAS_RENDERER_DIRECTX6;
@@ -434,8 +377,6 @@ mod tests {
         assert!(load_recording_path(&mut same, &mut quiet, &path).is_some());
         assert!(!quiet.lines().iter().any(|l| l.contains("WARNING")));
 
-        // A file saved before the stamp existed (or before the DLL sampled
-        // the game thread) has no opinion.
         let mut unstamped = tas_shared::zeroed_boxed();
         unstamped.recorded_count = 1;
         RecordingFile::save(&unstamped, &path, None).unwrap();
@@ -469,7 +410,7 @@ mod tests {
     #[test]
     fn recording_file_load_truncated_errors() {
         let path = unique_temp_path("rec_trunc", "tasrec");
-        std::fs::write(&path, [0u8; 2]).unwrap(); // Too small
+        std::fs::write(&path, [0u8; 2]).unwrap();
         let mut state = tas_shared::zeroed_boxed();
         assert!(RecordingFile::load(&mut state, &path).is_err());
         let _ = std::fs::remove_file(&path);
@@ -490,8 +431,6 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// Files from before segments were retired still load, and a new save
-    /// no longer writes the list.
     #[test]
     fn a_legacy_segments_list_loads_and_is_not_written() {
         let header = r#"{"version":56,"recorded_count":2,"timestamp":"","notes":"",
@@ -520,8 +459,6 @@ mod tests {
     #[test]
     fn save_uses_take_identity_not_live_state() {
         let path = unique_temp_path("rec_identity", "tasrec");
-        // Live game runs Vincent/DirectX7; the take in the buffer is a
-        // Keith/OpenGL recording whose stance is unknown.
         let mut live = state_with_ticks(8);
         live.renderer_id = tas_shared::TAS_RENDERER_DIRECTX7;
         live.fpu_control_word = 0x007F;
@@ -550,9 +487,7 @@ mod tests {
             "unknown stance stays unknown, not live 0"
         );
         assert_eq!(meta.physics_label().as_deref(), Some("OpenGL/53-bit"));
-        // The saved header recovers the same stamps: load → save is exact.
         assert_eq!(IdentityStamps::from_metadata(&meta), identity);
-        // Without an override the live words are stamped.
         let live_path = unique_temp_path("rec_identity_live", "tasrec");
         RecordingFile::save(&live, &live_path, None).unwrap();
         let live_meta = RecordingFile::read_metadata(&live_path).unwrap();

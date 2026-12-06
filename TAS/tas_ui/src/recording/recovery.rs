@@ -1,6 +1,3 @@
-//! Crash-recovery checkpoints: the on-disk store, its length-scaled write
-//! debounce, and the background writer that keeps checkpoint writes off the UI thread.
-
 use super::{
     completed_session_label, IdentityStamps, RecordingFile, RecordingSessionKind, RecordingSnapshot,
 };
@@ -8,24 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-// Crash-recovery checkpoint cadence while recording. Each checkpoint rewrites
-// the whole recording (~13 bytes/tick), so a fixed interval makes total write
-// volume quadratic in length. The interval therefore grows with the run,
-// capped so a crash never loses more than the late interval.
-//
-// Phase     tick range        interval   max crash loss
-// early     0..12_000  (<2m)  1.5s       1.5s
-// mid       12_000..48_000    5s         5s
-// late      48_000..cap (8m+) 10s        10s
-// Worst case over a full ~11-min recording: ~170 writes / ~51 MiB (vs ~437 /
-// ~177 MiB at a flat 1.5s), with crash loss bounded at 10s.
 const RECOVERY_DEBOUNCE_EARLY_MS: u64 = 1_500;
 const RECOVERY_DEBOUNCE_MID_MS: u64 = 5_000;
 const RECOVERY_DEBOUNCE_LATE_MS: u64 = 10_000;
-const RECOVERY_PHASE_MID_TICKS: u32 = 12_000; // ~2 min at 100 ticks/sec
-const RECOVERY_PHASE_LATE_TICKS: u32 = 48_000; // ~8 min
-/// Early-phase interval; also the value the production `RecoveryStore::new`
-/// constructs with. A zero debounce (test-only) disables throttling entirely.
+const RECOVERY_PHASE_MID_TICKS: u32 = 12_000;
+const RECOVERY_PHASE_LATE_TICKS: u32 = 48_000;
 const DEFAULT_RECOVERY_DEBOUNCE_MS: u64 = RECOVERY_DEBOUNCE_EARLY_MS;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,17 +18,8 @@ pub struct RecoverySessionContext {
     pub start_tick: u32,
     pub end_tick: u32,
     pub label: String,
-    /// The track this recording was made on, captured while recording.
-    ///
-    /// A recovered checkpoint is pushed into history at startup, before the
-    /// live level is known, and an untagged entry would show on every track.
-    /// The level is known when the checkpoint is written, so it is carried here.
     #[serde(default)]
     pub level: Option<String>,
-    /// Physics, rider and input-model stamps captured while recording. The
-    /// checkpoint writer rebuilds a zeroed shared state, so without these the
-    /// recovered take would carry no stamps and mismatch detection would be
-    /// off for it. Flattened: the keys sit beside `level`, as they always have.
     #[serde(flatten)]
     pub stamps: IdentityStamps,
 }
@@ -62,7 +37,6 @@ impl RecoverySessionContext {
         })
     }
 
-    /// The rider stamp as the history entry shows it ("Keith · goofy").
     pub fn rider_label(&self) -> Option<String> {
         tas_shared::rider_label(
             self.stamps
@@ -72,7 +46,6 @@ impl RecoverySessionContext {
         )
     }
 
-    /// The physics-mode stamp as the history entry shows it ("OpenGL/53-bit").
     pub fn physics_label(&self) -> Option<String> {
         tas_shared::physics_mode_label(
             self.stamps
@@ -82,8 +55,6 @@ impl RecoverySessionContext {
         )
     }
 
-    /// Record which track this is, for when the checkpoint comes back as a
-    /// history entry. See the `level` field.
     pub fn with_level(mut self, level: Option<&str>) -> Self {
         self.level = level.map(str::to_string);
         self
@@ -128,10 +99,6 @@ impl RecoveryStore {
         &self.root
     }
 
-    /// Minimum spacing between checkpoint writes at the given recording length.
-    /// Grows with length (see the phase-table constants) so a long run writes
-    /// less often, while a crash still loses at most one late-phase interval.
-    /// A zero base debounce (test-only) disables throttling entirely.
     fn effective_debounce(&self, recorded_count: u32) -> Duration {
         if self.debounce.is_zero() {
             return Duration::ZERO;
@@ -144,10 +111,6 @@ impl RecoveryStore {
         Duration::from_millis(ms)
     }
 
-    /// Decide whether a checkpoint is due (throttle/dedup), and if so return a
-    /// self-contained [`RecoveryWriteJob`]. The job's ~12ms disk write can then
-    /// run OFF the UI thread (so STOP / REC don't hitch). The throttle state is
-    /// updated here as if the write happened.
     pub fn take_write_job(
         &mut self,
         snapshot: &RecordingSnapshot,
@@ -177,9 +140,6 @@ impl RecoveryStore {
     }
 }
 
-/// A self-contained recovery checkpoint write. Owns everything it needs so the
-/// disk write (~12ms) can be moved onto a background thread, keeping STOP and
-/// REC snappy on the UI thread.
 pub struct RecoveryWriteJob {
     snapshot: RecordingSnapshot,
     session: RecoverySessionContext,
@@ -195,14 +155,12 @@ impl RecoveryWriteJob {
         }
         let mut state = tas_shared::zeroed_boxed();
         self.snapshot.restore_to(&mut state);
-        // The session's stamps, not the zeroed state's, go in the header.
         let identity = self.session.stamps.clone();
         let bytes = RecordingFile::encode(&state, Some(&identity), Some(self.session))?;
         tas_codec::save_atomic(&self.recording_path, &bytes)
     }
 }
 
-/// Recovery and history share the same coalescing and flush/error contract.
 pub struct RecoveryWriter {
     inner: Result<crate::worker::CoalescingWriter<RecoveryWriteJob>, String>,
 }
@@ -233,9 +191,6 @@ impl RecoveryStore {
             if !self.metadata_path.exists() {
                 return Ok(None);
             }
-            // A sidecar from an older build with no recording beside it:
-            // nothing is recoverable from it, and leaving it would fail this
-            // check on every launch forever. Report once, then clear it.
             remove_if_exists(&self.metadata_path)?;
             return Err(
                 "Recovery metadata from an older build had no recording beside it; removed".into(),
@@ -247,8 +202,6 @@ impl RecoveryStore {
         if state.recorded_count == 0 {
             return Ok(None);
         }
-        // Old sidecars cannot be bound to these bytes, even when counts match.
-        // Recover the take, but never adopt possibly unrelated track/session stamps.
         let session = match meta.recovery_session {
             Some(session) => {
                 if session.end_tick != state.recorded_count
@@ -322,8 +275,6 @@ mod tests {
         Ok(true)
     }
 
-    /// A checkpoint written before the stamps moved into `IdentityStamps`
-    /// keeps them as flat keys beside `level`: it still loads, stamps and all.
     #[test]
     fn a_flat_checkpoint_session_still_deserializes() {
         let json = r#"{"kind":"Rec","start_tick":0,"end_tick":406,"label":"Recorded 0:04.06",
@@ -342,13 +293,11 @@ mod tests {
                 trajectory_ticks: None,
             }
         );
-        // A pre-stamp checkpoint has none of the keys.
         let bare: RecoverySessionContext = serde_json::from_str(
             r#"{"kind":"Continue","start_tick":10,"end_tick":20,"label":"x"}"#,
         )
         .unwrap();
         assert_eq!(bare.stamps, IdentityStamps::default());
-        // And the keys are still written flat.
         let written = serde_json::to_value(&session).unwrap();
         assert_eq!(written["fpu_control_word"], 639);
         assert_eq!(written["rider_character"], 1);
@@ -438,9 +387,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// The checkpoint cadence stretches as the recording grows (early→mid→late),
-    /// so a long run writes less often — while a zero base debounce (test mode)
-    /// stays unthrottled.
     #[test]
     fn recovery_debounce_grows_with_length() {
         let prod = RecoveryStore::new_with(
@@ -455,7 +401,6 @@ mod tests {
         assert_eq!(prod.effective_debounce(48_000).as_millis(), 10_000);
         assert_eq!(prod.effective_debounce(65_536).as_millis(), 10_000);
 
-        // Test-mode zero base stays unthrottled at every length.
         let test =
             RecoveryStore::new_with(unique_temp_root("tas_ui_debounce_zero"), Duration::ZERO)
                 .unwrap();
@@ -463,9 +408,6 @@ mod tests {
         assert!(test.effective_debounce(60_000).is_zero());
     }
 
-    /// The serialized recovery writer's `flush()` is a real drain barrier:
-    /// after it returns the checkpoint is on disk, so a following `clear_pending`
-    /// can't race an in-flight write that would resurrect the files.
     #[test]
     fn recovery_writer_flush_drains_before_clear() {
         let root = unique_temp_root("tas_ui_recovery_writer_drain");
@@ -479,7 +421,7 @@ mod tests {
 
         let writer = RecoveryWriter::new();
         writer.submit(job);
-        writer.flush().unwrap(); // blocks until the write lands
+        writer.flush().unwrap();
 
         assert!(
             store.load_pending().unwrap().is_some(),
@@ -558,7 +500,7 @@ mod tests {
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
         let mut store = RecoveryStore::new_with(dir.clone(), Duration::from_millis(0)).unwrap();
-        let state = state_with_ticks(406); // a 4.06s in-progress recording
+        let state = state_with_ticks(406);
         let snap = RecordingSnapshot::from_state(&state);
         let mut session = RecoverySessionContext::from_ticks(RecordingSessionKind::Rec, 0, 406)
             .unwrap()
@@ -576,7 +518,6 @@ mod tests {
             .write()
             .unwrap();
 
-        // Mirror startup: load the checkpoint and recover it into history.
         let cp = store.load_pending().unwrap().expect("checkpoint present");
         let mut history = RecordingHistory::new(16);
         assert!(history.push_snapshot_data_with_session(
@@ -587,7 +528,6 @@ mod tests {
             None,
         ));
         let id = history.entries().last().unwrap().entry_id;
-        // Mirror startup: restore every stamp the checkpoint carries.
         history.set_level(id, cp.session.level.clone());
         history.set_rider(id, cp.session.rider_label());
         history.set_physics(id, cp.session.physics_label());
@@ -614,8 +554,6 @@ mod tests {
             "all three checkpoint stamps survive recovery"
         );
 
-        // The recovered entry must round-trip through the v2 store: startup
-        // persists and flushes it before clearing the checkpoint.
         let v2dir = std::env::temp_dir().join(format!(
             "ssb_recov_v2_{}_{}",
             std::process::id(),
@@ -656,7 +594,6 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&v2dir);
 
-        // Clearing the checkpoint means it won't be recovered again.
         store.clear_pending().unwrap();
         assert!(
             store.load_pending().unwrap().is_none(),

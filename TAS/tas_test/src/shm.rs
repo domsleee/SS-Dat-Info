@@ -1,4 +1,3 @@
-//! Manual shared-memory diagnostics. Never launches or restarts the game implicitly.
 use tas_shared::{TasCommand, TasSharedMemoryClient, TAS_SHARED_VERSION};
 
 fn parse(args: &[String]) -> Result<Option<TasCommand>, String> {
@@ -34,7 +33,6 @@ fn validate(version: u32, idle: bool, writing: bool) -> Result<(), String> {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let command = parse(args)?;
-    // open() checks the DLL protocol version before exposing the typed layout.
     let mut client = TasSharedMemoryClient::open()?;
     validate(
         client.state().version,

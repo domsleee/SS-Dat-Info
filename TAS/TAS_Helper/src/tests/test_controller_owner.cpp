@@ -1,13 +1,8 @@
-// Unit tests for controller ownership (controller_owner.hpp): a fake OS for
-// PID reuse and failed handles, then real child processes for exit detection
-// and handle hygiene.
-
 #include "../owner_os_win32.hpp"
 #include "check.hpp"
 #include <string>
 
 namespace fake {
-// One process table entry per pid; the handle is the entry's address.
 struct Proc {
     uint64_t created;
     OwnerLiveness state;
@@ -31,7 +26,7 @@ constexpr OwnerOs kOs{&Open, &Created, &Poll, &Close};
 void Spawn(uint32_t pid, uint64_t created) {
     g_procs[pid] = {created, OwnerLiveness::Alive, g_procs[pid].open_handles};
 }
-}  // namespace fake
+}
 
 static void FakeTests() {
     using fake::g_procs;
@@ -61,7 +56,6 @@ static void FakeTests() {
     }
     {
         OwnerTracker t(fake::kOs);
-        // pid 1 was reused by a newer process: the request's creation time is stale.
         fake::Spawn(1, 150);
         check(t.Handle(OWNER_ACQUIRE, 1, 100) == OWNER_RESULT_WRONG_PROCESS && t.pid() == 0,
               "reused_pid_is_refused");
@@ -107,7 +101,6 @@ static void RealProcessTests() {
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
 
-    // Own process: acquire and release many times without growing the handle table.
     uint64_t self_created = 0;
     owner_os::Created(GetCurrentProcess(), &self_created);
     DWORD before = 0, after = 0;

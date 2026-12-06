@@ -17,19 +17,17 @@ fn cont_splice_verdict_survives_real_dll_mode_transition() {
         state.recorded_count = 12;
         state.gate_align_rec = 2;
         state.gate_index = 4;
-        state.playback_pos = 9; // Last prefix sample has not been captured.
+        state.playback_pos = 9;
         state.play_coords[9][0] = 0.5;
         if !skip_play_poll {
             assert!(!scan_and_banner(&mut tracker, &state));
         }
-        // The cycle cave captures live tick 9 (recording tick 7), increments pos,
-        // then switches to REC and clears the requested splice marker.
         state.playback_pos = 10;
         state.mode = TasMode::Rec as u32;
         state.continue_from_frame = 0;
         state.segment_start_frame = 8;
-        state.recorded_count = 9; // First resumed input already recorded.
-        state.rec_coords[8][0] = 999.0; // Not reference data anymore.
+        state.recorded_count = 9;
+        state.rec_coords[8][0] = 999.0;
         assert!(
             scan_and_banner(&mut tracker, &state),
             "lost genuine mismatch; skipped PLAY poll={skip_play_poll}"
@@ -41,16 +39,11 @@ fn cont_splice_verdict_survives_real_dll_mode_transition() {
     }
 }
 
-/// A captured CONT whose prefix replay has a transient (a jump wobble that
-/// heals) well before the splice: the banner must stay clear through the
-/// transient and judge the splice itself.
 #[test]
 fn captured_ui_break_at_4500_exercises_production_banner() {
     let meta: serde_json::Value =
         serde_json::from_str(include_str!("data/cont-splice-4500/capture.json")).unwrap();
-    // `u32le count | input[count] | f32le xyz[count]`; only the XYZ block is read.
     let raw = include_bytes!("data/cont-splice-4500/recording.tasrec");
-    // `f32le xyz` samples of the playback, starting at `play_tail_recording_start`.
     let play = include_bytes!("data/cont-splice-4500/play-tail.bin");
     let mut state = tas_shared::zeroed_boxed();
     state.recorded_count = u32::from_le_bytes(raw[..4].try_into().unwrap());
@@ -121,7 +114,6 @@ fn captured_ui_break_at_4500_exercises_production_banner() {
     );
     assert_eq!(tracker.splice_dx, 0.0);
     assert_eq!(tracker.splice_dz, 0.0);
-    // Negative control on the same real capture: endpoint divergence must warn.
     state.play_coords[splice - 1][0] += 0.5;
     assert!(scan_and_banner(&mut tracker, &state));
 }

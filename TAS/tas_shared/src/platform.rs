@@ -1,5 +1,3 @@
-//! The Win32 client for the `Local\SupremeTAS` mapping TAS_Helper.dll creates.
-
 use std::ffi::CString;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -8,7 +6,6 @@ use crate::state::{
 };
 use crate::{physics_mode_label, rider_label, transport};
 
-// Raw Win32 FFI — avoids windows-sys version churn
 type Handle = *mut std::ffi::c_void;
 const FILE_MAP_ALL_ACCESS: u32 = 0xF001F;
 
@@ -34,7 +31,6 @@ extern "system" {
     fn CloseHandle(handle: Handle) -> i32;
 }
 
-/// Opens the named shared memory created by TAS_Helper.dll.
 pub struct TasSharedMemoryClient {
     handle: Handle,
     ptr: *mut TasSharedState,
@@ -79,8 +75,6 @@ impl TasSharedMemoryClient {
     #[cfg(any(test, feature = "test-mapping"))]
     pub fn new_test_mapping() -> Self {
         unsafe {
-            // Unnamed pagefile-backed mapping: same Windows client code,
-            // but no game can see or consume these test commands.
             let handle = CreateFileMappingA(
                 (-1isize) as Handle,
                 std::ptr::null(),
@@ -104,11 +98,6 @@ impl TasSharedMemoryClient {
         unsafe { &*self.ptr }
     }
 
-    /// A `&mut` over the live mapping, which the DLL writes concurrently,
-    /// so this is not a sound exclusive borrow: the seqlocked readers and
-    /// the volatile stores in the `TransportPort` impl exist because of
-    /// that. Use it for fields only this side writes (the command region,
-    /// `menu_cmd_*`) and for tests on a private mapping.
     pub fn state_mut(&mut self) -> &mut TasSharedState {
         unsafe { &mut *self.ptr }
     }
@@ -120,7 +109,6 @@ impl TasSharedMemoryClient {
         }
     }
 
-    /// Acquire-read the command publication/acknowledgement word.
     fn command_word(&self) -> u32 {
         unsafe {
             let cmd_ptr = std::ptr::addr_of!((*self.ptr).command);
@@ -132,59 +120,47 @@ impl TasSharedMemoryClient {
         self.command_word() == TasCommand::Idle as u32
     }
 
-    /// Raw x87 control word the DLL sampled on the game thread.
     pub fn fpu_control_word(&self) -> u32 {
         unsafe { std::ptr::read_volatile(&self.state().fpu_control_word) }
     }
 
-    /// Loaded renderer plugin (`TAS_RENDERER_*`).
     pub fn renderer_id(&self) -> u32 {
         unsafe { std::ptr::read_volatile(&self.state().renderer_id) }
     }
 
-    /// Live physics-mode stamp (see `physics_mode_label`).
     pub fn physics_mode(&self) -> Option<String> {
         physics_mode_label(self.renderer_id(), self.fpu_control_word())
     }
 
-    /// Live rider stamp (character · stance), `None` until the DLL
-    /// has resolved the human rider's loadout.
     pub fn rider(&self) -> Option<String> {
         let (character, stance) = rider_pair(self.state());
         rider_label(character, stance)
     }
 
-    /// Volatile read of mode (poll-hot field written by DLL).
     pub fn mode_volatile(&self) -> u32 {
         unsafe { std::ptr::read_volatile(&self.state().mode) }
     }
 
-    /// Volatile read of frame_count (poll-hot field written by DLL).
     pub fn frame_count_volatile(&self) -> u32 {
         unsafe { std::ptr::read_volatile(&self.state().frame_count) }
     }
 
-    /// Volatile read of game_in_game (1 from a race's launch until it is left).
     pub fn game_in_game_volatile(&self) -> u32 {
         unsafe { std::ptr::read_volatile(&self.state().game_in_game) }
     }
 
-    /// Volatile read of playback_pos (poll-hot field written by DLL).
     pub fn playback_pos_volatile(&self) -> u32 {
         unsafe { std::ptr::read_volatile(&self.state().playback_pos) }
     }
 
-    /// Volatile read of recorded_count (poll-hot field written by DLL).
     pub fn recorded_count_volatile(&self) -> u32 {
         unsafe { std::ptr::read_volatile(&self.state().recorded_count) }
     }
 
-    /// Read the restart state machine status (0=idle, 1=in progress, 2=done).
     pub fn restart_state(&self) -> u32 {
         unsafe { std::ptr::read_volatile(&self.state().restart_state) }
     }
 
-    /// Reset restart state to idle (call after restart completes).
     pub fn reset_restart_state(&mut self) {
         unsafe { std::ptr::write_volatile(&mut self.state_mut().restart_state, 0) }
     }
@@ -203,10 +179,6 @@ impl Drop for TasSharedMemoryClient {
     }
 }
 
-// Wire the live shared-memory client into the shared transport state machine.
-// Inherent methods win for `self.method()` call syntax, so the same-named
-// trait methods (send_command/restart_state/reset_restart_state) delegate to
-// the inherent ones without recursing.
 impl transport::TransportPort for TasSharedMemoryClient {
     fn send_command(&mut self, cmd: TasCommand) {
         self.send_command(cmd);
@@ -257,8 +229,6 @@ impl transport::TransportPort for TasSharedMemoryClient {
         unsafe { std::ptr::read_volatile(&self.state().capture_ok) != 0 }
     }
     fn approve_cont_splice(&mut self) {
-        // Volatile: the reader is the tick cave in another process, which Rust's
-        // memory model cannot see, so a plain store may be elided.
         unsafe { std::ptr::write_volatile(&mut self.state_mut().cont_splice_approved, 1) }
     }
     fn request_ownership(&mut self, kind: u32) -> u32 {
@@ -277,11 +247,6 @@ impl transport::TransportPort for TasSharedMemoryClient {
 mod tests {
     use super::*;
 
-    // These tests use private memory, never the live game mapping.
-
-    /// Two private test mappings must not see each other's writes, and
-    /// neither may be the game's mapping. (Whether the game's mapping exists
-    /// right now is a property of the machine, not of this crate.)
     #[test]
     fn unit_tests_cannot_open_live_game_memory() {
         let mut a = TasSharedMemoryClient::new_test_mapping();

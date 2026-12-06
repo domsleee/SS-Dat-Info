@@ -1,13 +1,5 @@
-//! Drift calculation utilities.
-//!
-//! Computes max absolute drift between REC and PLAY coordinate logs.
-
 use tas_shared::TasSharedState;
 
-/// Per-axis drift result.
-///
-/// Y (vertical) is compared alongside X/Z: jump arcs and terrain following can
-/// change height while preserving the ground track.
 #[derive(Debug, Clone, Default)]
 pub struct DriftResult {
     pub max_drift_x: f64,
@@ -48,8 +40,6 @@ fn compute_drift_between(
         let dy = (rec_y as f64 - play_y as f64).abs();
         let dz = (rec_z as f64 - play_z as f64).abs();
 
-        // NaN must never read as "no drift": every comparison against NaN is
-        // false and would leave the maxima at 0.0, so force it to infinity.
         let sanitize = |d: f64| if d.is_nan() { f64::INFINITY } else { d };
         let (dx, dy, dz) = (sanitize(dx), sanitize(dy), sanitize(dz));
 
@@ -70,15 +60,10 @@ fn compute_drift_between(
     result
 }
 
-/// Compute drift between rec_coords and play_coords over `count` ticks.
 pub fn compute_drift(state: &TasSharedState, count: u32) -> DriftResult {
     compute_drift_between(&state.rec_coords, &state.play_coords, 0, 0, count as usize)
 }
 
-/// Compare recording and playback at equal offsets from their independently
-/// observed gates, for `count` samples. When the countdown ended on a different
-/// tick, raw-index drift is meaningless but this is exactly zero on a correct
-/// aligned replay. Drift frame indices are reported in recording coordinates.
 pub fn compute_gate_relative_drift(
     state: &TasSharedState,
     rec_gate: u32,
@@ -94,8 +79,6 @@ pub fn compute_gate_relative_drift(
     )
 }
 
-/// Bit-for-bit comparison of up to `n` positions from each log's own gate:
-/// how many differ, and the first that does as an offset from the gates.
 pub fn bit_mismatches(
     rec: &[[f32; 3]],
     play: &[[f32; 3]],
@@ -117,7 +100,6 @@ pub fn bit_mismatches(
     differ
 }
 
-/// Compute max coordinate delta (movement) for a single coord log.
 pub fn compute_movement(coords: &[[f32; 3]], count: usize) -> (f64, f64, f64) {
     if count < 2 {
         return (0.0, 0.0, 0.0);
@@ -143,7 +125,6 @@ pub fn compute_movement(coords: &[[f32; 3]], count: usize) -> (f64, f64, f64) {
     (max_dx, max_dy, max_dz)
 }
 
-/// Count input transitions (mask changes) in the input log.
 pub fn count_transitions(input_log: &[u8], count: usize) -> u32 {
     if count < 2 {
         return 0;
@@ -157,7 +138,6 @@ pub fn count_transitions(input_log: &[u8], count: usize) -> u32 {
     transitions
 }
 
-/// Find the first tick where input is non-zero (-1 if none).
 pub fn first_input_tick(input_log: &[u8], count: usize) -> i32 {
     for (i, &byte) in input_log[..count].iter().enumerate() {
         if byte != 0 {
@@ -171,8 +151,6 @@ pub fn first_input_tick(input_log: &[u8], count: usize) -> i32 {
 mod tests {
     use super::*;
     use tas_shared::zeroed_boxed as zeroed_state;
-
-    // ========== compute_drift ==========
 
     #[test]
     fn drift_zero_when_coords_identical() {
@@ -194,7 +172,6 @@ mod tests {
             state.rec_coords[i] = [10.0, 0.0, 0.0];
             state.play_coords[i] = [10.0, 0.0, 0.0];
         }
-        // Introduce drift at frame 30
         state.play_coords[30][0] = 15.0;
 
         let d = compute_drift(&state, 50);
@@ -222,8 +199,6 @@ mod tests {
         assert!(d.is_zero());
     }
 
-    // ========== Y axis (vertical) ==========
-
     #[test]
     fn drift_detects_y_difference() {
         let mut state = zeroed_state();
@@ -231,7 +206,6 @@ mod tests {
             state.rec_coords[i] = [10.0, 5.0, 20.0];
             state.play_coords[i] = [10.0, 5.0, 20.0];
         }
-        // A pure height change: ground track (X/Z) is untouched.
         state.play_coords[30][1] = 8.0;
 
         let d = compute_drift(&state, 50);
@@ -241,8 +215,6 @@ mod tests {
         );
         assert_eq!(d.max_drift_y, 3.0);
         assert_eq!(d.max_drift_frame_y, 30);
-        // The ground track is identical, so an X/Z-only comparison would
-        // report no drift here.
         assert_eq!(d.max_drift_x, 0.0);
         assert_eq!(d.max_drift_z, 0.0);
     }
@@ -263,7 +235,6 @@ mod tests {
             state.rec_coords[i] = [1.0, 2.0, 3.0];
             state.play_coords[i] = [1.0, 2.0, 3.0];
         }
-        // A non-finite simulation must fail, not report a clean run.
         state.play_coords[7][1] = f32::NAN;
 
         let d = compute_drift(&state, 20);
@@ -308,8 +279,6 @@ mod tests {
         assert_eq!(d.max_drift_frame_y, rec_gate + 4);
     }
 
-    // ========== compute_movement ==========
-
     #[test]
     fn movement_zero_with_single_coord() {
         let coords = [[1.0, 2.0, 3.0]];
@@ -337,8 +306,6 @@ mod tests {
         assert_eq!(dz, 20.0);
     }
 
-    // ========== count_transitions ==========
-
     #[test]
     fn transitions_empty() {
         assert_eq!(count_transitions(&[], 0), 0);
@@ -356,18 +323,14 @@ mod tests {
 
     #[test]
     fn transitions_every_tick() {
-        // 0→1→0→1 = 3 transitions
         assert_eq!(count_transitions(&[0, 1, 0, 1], 4), 3);
     }
 
     #[test]
     fn transitions_typical_lr() {
-        // L held 3 ticks, then R held 3 ticks = 1 transition
         let log = [0x01, 0x01, 0x01, 0x02, 0x02, 0x02];
         assert_eq!(count_transitions(&log, 6), 1);
     }
-
-    // ========== first_input_tick ==========
 
     #[test]
     fn first_input_none() {

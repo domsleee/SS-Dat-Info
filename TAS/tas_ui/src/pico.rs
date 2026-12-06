@@ -16,7 +16,6 @@ fn probe_firmware(port: &mut (impl std::io::Read + std::io::Write + ?Sized)) -> 
 }
 
 fn is_pico_data_port(info: &serialport::SerialPortInfo) -> bool {
-    // boot.py enables console (interface 0) and binary data (interface 2).
     matches!(&info.port_type, serialport::SerialPortType::UsbPort(usb)
         if usb.vid == 0x2e8a && usb.pid == 0x000b && usb.interface == Some(2))
 }
@@ -94,8 +93,6 @@ impl PicoState {
         }
     }
 
-    /// Open the configured data interface, verified by its USB identity
-    /// without sending probe bytes. On failure `error` says why.
     pub fn connect(&mut self) {
         self.disconnect();
         let verified = serialport::available_ports()
@@ -139,9 +136,9 @@ impl PicoState {
     }
 
     pub fn send_f5(&mut self) -> Result<(), String> {
-        self.send_mask(0x40)?; // bit 6 = F5
+        self.send_mask(0x40)?;
         std::thread::sleep(std::time::Duration::from_millis(50));
-        self.send_mask(0xFF)?; // release all
+        self.send_mask(0xFF)?;
         Ok(())
     }
 
@@ -151,7 +148,6 @@ impl PicoState {
         Ok(())
     }
 
-    /// Require a fresh firmware acknowledgement, not just a successful driver write.
     pub fn health_check(&mut self) -> bool {
         if !self.connected {
             return false;

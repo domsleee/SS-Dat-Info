@@ -1,8 +1,3 @@
-// The C++ half of the cross-language layout check: builds the wire manifest
-// from shared_layout.hpp's pins plus the shared constants, and compares it
-// with tas_shared/shared_layout.txt, which tas_shared's layout test checks the
-// Rust side against. A mismatch (or --print) prints this side's manifest.
-
 #include "../shared_state.hpp"
 #include "check.hpp"
 #include <cstring>
@@ -10,7 +5,6 @@
 #include <string>
 #include <vector>
 
-// Wire type names, in the manifest's Rust-like spelling.
 template <class T> struct Wire;
 template <> struct Wire<uint8_t> { static std::string Name() { return "u8"; } };
 template <> struct Wire<char> { static std::string Name() { return "u8"; } };
@@ -22,7 +16,6 @@ template <class T, size_t N> struct Wire<T[N]> {
     static std::string Name() { return "[" + Wire<T>::Name() + ";" + std::to_string(N) + "]"; }
 };
 
-// Values both sides define; the manifest names them by their C++ names.
 #define TAS_LAYOUT_CONSTS(X) \
     X(TAS_SHARED_VERSION) X(TAS_MENU_DOC_MAX) X(TAS_MENU_CMD_TARGET_MAX) X(TAS_CRASH_MODULE_MAX) \
     X(TAS_LEVEL_PATH_MAX) X(TAS_MENU_SCREEN_MAX) X(TAS_MAX_TICKS) X(TAS_MAX_SEGMENTS) \
@@ -70,8 +63,6 @@ static std::vector<std::string> Manifest() {
     return m;
 }
 
-// shared_layout.txt without comments and blank lines. The suite is compiled
-// from its full path, so __FILE__ locates the repo.
 static std::vector<std::string> CheckedIn(bool* found) {
     std::string path = __FILE__;
     path = path.substr(0, path.find_last_of("\\/") + 1) + "../../../tas_shared/shared_layout.txt";

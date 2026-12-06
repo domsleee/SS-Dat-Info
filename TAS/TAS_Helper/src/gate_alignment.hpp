@@ -3,36 +3,18 @@
 
 inline constexpr uint32_t GATE_ALIGN_INVALID_SOURCE = 0xFFFFFFFFu;
 
-// Gate-relative replay; see DESIGN.md "Replaying from the gate".
-
-// An aligned splice past the gate while the live gate has not fired yet. No
-// play index reaches it.
 inline constexpr uint32_t GATE_ALIGN_SPLICE_PENDING = 0xFFFFFFFFu;
 
-// Ticks before the recording's gate from which a replay holds the gate mask
-// until its own gate fires. The live gate lands within about four ticks; the
-// window replaces recorded transitions, so it is kept narrow (twice that).
 inline constexpr uint32_t GATE_ALIGN_PRE_GATE_LEAD = 8u;
 
-// Player::Cycle ticks from the rider's reset to its release: the countdown
-// float at [player+0x154] passes player_start_time (3.0) on this tick. The
-// gate is exactly the release tick, with or without ghosts (tas_test
-// countdown-anchor).
 inline constexpr uint32_t COUNTDOWN_RELEASE_TICKS = 302;
 
-// The play index of the gate, from the countdown read at the start of play
-// index pos. 0 once the rider is released: then only the observed gate can
-// anchor the replay.
 inline uint32_t PredictedGate(uint32_t pos, uint32_t countdown_ticks) {
     return countdown_ticks < COUNTDOWN_RELEASE_TICKS
                ? pos + (COUNTDOWN_RELEASE_TICKS - countdown_ticks)
                : 0u;
 }
 
-// The play index at which a CONT splice fires: as many ticks past the live
-// gate as continue_from_frame is past the recording's gate. Unaligned, or a
-// splice inside the countdown, uses continue_from_frame as is. PENDING while
-// the live gate hasn't fired, so the replay can't park before it.
 inline uint32_t GateAlignedSplicePos(uint32_t continue_from_frame,
                                      uint32_t live_gate, uint32_t rec_gate) {
     if (rec_gate == 0 || continue_from_frame <= rec_gate) {
@@ -44,11 +26,6 @@ inline uint32_t GateAlignedSplicePos(uint32_t continue_from_frame,
     return live_gate + (continue_from_frame - rec_gate);
 }
 
-// Ticks the tick cave may run this frame toward a CONT splice. Once approved
-// at the splice, allow one tick: it belongs to REC, and a catch-up batch would
-// spill into the recording. While pending, stop at the pre-gate window, then
-// step one tick per frame so a batch can't overshoot a splice just past the
-// gate.
 inline uint32_t ContinueSpliceTickLimit(uint32_t pos, uint32_t splice, bool approved,
                                         uint32_t rec_gate) {
     if (splice == GATE_ALIGN_SPLICE_PENDING) {
@@ -59,9 +36,6 @@ inline uint32_t ContinueSpliceTickLimit(uint32_t pos, uint32_t splice, bool appr
     return pos < splice ? splice - pos : (approved ? 1u : 0u);
 }
 
-// The input_log index to replay at play index pos. Unaligned: pos. Before the
-// live gate: pos, then the gate mask from the pre-gate lead on. After it: the
-// same distance past the recording's gate.
 inline uint32_t GateAlignedInputSource(uint32_t pos, uint32_t live_gate,
                                        uint32_t rec_gate, uint32_t recorded_count) {
     if (rec_gate == 0 || rec_gate >= recorded_count) {

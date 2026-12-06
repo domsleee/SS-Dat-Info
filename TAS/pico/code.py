@@ -1,5 +1,3 @@
-# Pico 2 TAS keyboard. Masks and the 500ms safety timeout are unchanged.
-# Importable on the host so tests execute the same controller as the board.
 import time
 
 TIMEOUT_S = 0.5
@@ -17,7 +15,6 @@ class Controller:
         self.clock = clock
         self.keyboard = None
         self.mask = 0
-        # A soft reload can inherit keys held by the previous interpreter.
         self.release_pending = True
         self.retry_at = 0
         self.last_rx = clock()
@@ -26,8 +23,6 @@ class Controller:
         self.release()
 
     def fault(self):
-        # Adafruit's report buffer may have changed before send_report failed.
-        # Rebuild it and send an unconditional neutral report before more input.
         self.keyboard = None
         self.release_pending = True
         self.retry_at = self.clock() + RETRY_S
@@ -47,28 +42,25 @@ class Controller:
 
     def acknowledge(self, ok):
         try:
-            # Older hosts do not read replies. Never wait for them or build a queue.
             if self.serial.out_waiting == 0:
                 if self.serial.write(bytes((0x5A, int(ok), ACK_VERSION))) != 3:
                     self.serial.reset_output_buffer()
         except Exception:
-            pass  # Losing diagnostics must not prevent key release.
+            pass
 
     def command(self, cmd):
         self.last_rx = self.clock()
         if cmd in (0xFD, 0xFE):
             self.release()
-            # Use the supported reset API, not USB register writes behind TinyUSB.
-            # Both recovery commands now require the host to reopen the port.
             self.reset()
-            return False  # Never apply buffered commands from before the reset.
+            return False
         if cmd == 0xFF:
             self.acknowledge(self.release())
             return True
         if self.release_pending:
-            return True  # Discard stale input while HID state is uncertain.
+            return True
         if cmd == ENTER_COMMAND:
-            cmd = 1 << 8  # Menu confirmation, exclusive of the eight game keys.
+            cmd = 1 << 8
         try:
             changed = self.mask ^ cmd
             for index, key in enumerate(self.keys):
@@ -77,12 +69,10 @@ class Controller:
                         self.keyboard.press(key)
                     else:
                         self.keyboard.release(key)
-            self.mask = cmd  # Commit only after every report succeeds.
+            self.mask = cmd
         except Exception:
             self.fault()
             self.release()
-            # Discard the rest of this batch and anything queued during the fault.
-            # Applying it after recovery could resurrect stale steering.
             self.serial.reset_input_buffer()
             return False
         return True
@@ -97,7 +87,6 @@ class Controller:
         try:
             count = self.serial.in_waiting
             if count:
-                # Bound work per pass so traffic cannot starve safety/recovery.
                 data = self.serial.read(min(count, 64))
                 for cmd in data or b"":
                     if not self.command(cmd):

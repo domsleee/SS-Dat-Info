@@ -1,10 +1,6 @@
-//! Two-segment CONT through product transport: splice a LEFT recording into
-//! RIGHT steering, then require exact metadata and gate-relative zero drift.
-
 use crate::{gates, harness, patterns};
 use tas_shared::input_bits;
 
-/// Past the countdown and alignment watch window, but inside the LEFT hold.
 const SPLICE_FRAME: u32 = 500;
 
 fn segment_structure_passes(state: &tas_shared::TasSharedState, count: u32) -> bool {

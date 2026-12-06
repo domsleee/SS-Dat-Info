@@ -1,6 +1,3 @@
-//! Load a `.tasrec` into shared memory and exit, without stopping tas_ui or
-//! arming anything, so a script can arm through the real UI afterwards.
-
 use tas_shared::{TasMode, TasSharedMemoryClient};
 
 use crate::replay;
@@ -13,8 +10,6 @@ pub fn run(path: &str) -> bool {
             return false;
         }
     };
-    // Bulk-writing the input/coord arrays races a REC that is appending to them
-    // and swaps the data a PLAY is consuming, so OFF is the only safe state.
     let mode = client.state().mode;
     if mode != TasMode::Off as u32 {
         eprintln!(

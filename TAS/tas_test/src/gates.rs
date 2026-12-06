@@ -1,17 +1,7 @@
-//! Four verification gates — mandatory before any human testing.
-//!
-//! | Gate | Check                | Pass condition                               |
-//! |------|----------------------|----------------------------------------------|
-//! | 0    | Z-coord capture      | 18 reference frames (50-900) non-zero Z      |
-//! | 1    | REC movement         | transitions > 0, firstInput != -1            |
-//! | 2    | PLAY movement        | steering visibly works (coord deltas present) |
-//! | 3    | Zero drift           | maxDriftX/Y/Z all == 0.0 (all three axes)     |
-
 use tas_shared::TasSharedState;
 
 use crate::drift::{self, DriftResult};
 
-/// Result of a single gate check.
 #[derive(Debug, Clone)]
 pub struct GateResult {
     pub gate: u8,
@@ -20,7 +10,6 @@ pub struct GateResult {
     pub detail: String,
 }
 
-/// Results from all 4 gates.
 #[derive(Debug, Clone)]
 pub struct GateAssessment {
     pub gates: [GateResult; 4],
@@ -54,7 +43,6 @@ impl GateAssessment {
     }
 }
 
-/// Reference frame indices for Gate 0 Z-coordinate check (18 frames, spaced ~50 apart).
 const REFERENCE_FRAMES: [usize; 18] = [
     50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900,
 ];
@@ -67,18 +55,12 @@ fn gate0_reference_frames(count: usize) -> Vec<usize> {
         .collect();
 
     if frames.is_empty() && count > 0 {
-        // Short recordings never reach the fixed 50..900 frame window.
-        // Fall back to the last captured frame so Gate 0 still verifies that
-        // REC coordinates were populated instead of failing as 0/0 by design.
         frames.push(count - 1);
     }
 
     frames
 }
 
-/// Run the four gates after a REC -> aligned PLAY cycle. REC checks read the
-/// recording; PLAY movement and drift compare each side from its own observed
-/// gate, since the countdown may end at a different arm-relative index.
 pub fn run_gates(
     state: &TasSharedState,
     rec_count: u32,
@@ -87,7 +69,6 @@ pub fn run_gates(
 ) -> GateAssessment {
     let n = rec_count as usize;
 
-    // Gate 0: Z-coordinate capture — REC coords were populated.
     let reference_frames = gate0_reference_frames(n);
     let ref_total = reference_frames.len();
     let ref_ok = reference_frames
@@ -101,7 +82,6 @@ pub fn run_gates(
         detail: format!("{}/{} reference frames have non-zero Z", ref_ok, ref_total),
     };
 
-    // Gate 1: REC movement — steering was recorded and the boarder moved.
     let transitions = drift::count_transitions(&state.input_log, n);
     let first_input = drift::first_input_tick(&state.input_log, n);
     let (rec_dx, _, rec_dz) = drift::compute_movement(&state.rec_coords, n);
@@ -119,7 +99,6 @@ pub fn run_gates(
     let available = state.playback_pos.saturating_sub(play_gate).min(owed);
     let complete = available == owed && owed > 0;
 
-    // Gate 2: PLAY movement, from the live gate.
     let play_start = (play_gate as usize).min(state.play_coords.len());
     let play_count = (available as usize).min(state.play_coords.len().saturating_sub(play_start));
     let (play_dx, _, play_dz) =
@@ -134,7 +113,6 @@ pub fn run_gates(
         ),
     };
 
-    // Gate 3: zero drift over the whole replay, gate-relative.
     let drift_result = drift::compute_gate_relative_drift(state, rec_gate, play_gate, available);
     let gate3 = GateResult {
         gate: 3,

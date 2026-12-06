@@ -1,9 +1,3 @@
-//! TAS test runner CLI for Supreme Snowboarding.
-//!
-//! [`MODES`] is the one list of modes: it is the dispatcher and the source of
-//! `tas_test help`, so a mode cannot exist without its help line. Every mode
-//! exits 0 on pass, 1 on fail and 2 on a command-line error.
-
 mod acceptance;
 mod catchup_speed;
 mod certificate;
@@ -63,10 +57,8 @@ use cli::{flag, pair, switch, usage_error, Flags, Spec};
 
 struct Mode {
     name: &'static str,
-    /// Argument synopsis printed after the name.
     usage: &'static str,
     summary: &'static str,
-    /// Receives the arguments after the mode name; returns pass/fail.
     run: fn(&[String]) -> bool,
 }
 
@@ -496,8 +488,6 @@ fn parse(args: &[String], specs: &[Spec], max_positional: usize) -> Flags {
     cli::parse(args, specs, max_positional).unwrap_or_else(|e| usage_error(e))
 }
 
-/// Modes without arguments still reject stray ones, so a typo cannot pass
-/// silently as "the default".
 fn no_args(args: &[String]) -> bool {
     parse(args, &[], 0);
     true
@@ -521,17 +511,13 @@ fn report(result: Result<(), String>, prefix: &str) -> bool {
     true
 }
 
-/// Diagnostics run on whatever track is loaded: opt out of the track guard
-/// unless the caller asked for a specific one.
 fn allow_any_level() {
     if std::env::var("TAS_TEST_LEVEL").is_err() {
-        // SAFETY: single-threaded startup, before any harness thread.
         unsafe { std::env::set_var("TAS_TEST_LEVEL", "any") };
     }
 }
 
 fn output_dir() -> PathBuf {
-    // Default output next to the binary, or use TAS_TEST_OUTPUT env var
     std::env::var("TAS_TEST_OUTPUT")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
@@ -598,14 +584,10 @@ fn run_replay(args: &[String]) -> bool {
     };
     let iterations = num(&flags, "--iterations", 5u32);
     let report = replay::run(path, iterations, flags.is_set("--verbose"));
-    // Zero iterations would make `.any()` vacuously false.
     if report.results.is_empty() {
         eprintln!("ERROR: replay produced no iterations — nothing was verified");
         return false;
     }
-    // Drift, incomplete playback and a rejected alignment all fail; drift
-    // alone is not enough because a run that never started reports 0.0 drift
-    // over zero frames.
     !report
         .results
         .iter()
@@ -626,7 +608,6 @@ fn run_cont_reliability(args: &[String]) -> bool {
     let iterations = num(&flags, "--iterations", 10u32);
     let speed = num(&flags, "--speed", 12.0f32);
     let splice = num(&flags, "--splice", 2200u32);
-    // A real steered recording makes the drift check meaningful.
     let file = match flags.value("--file") {
         Some(file) => file.to_string(),
         None => match harness::fixture_path("FE-tremendous.tasrec") {
