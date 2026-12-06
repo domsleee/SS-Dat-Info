@@ -152,27 +152,28 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
     let mut actions = Vec::new();
     let btn_h = if compact { 26.0 } else { 30.0 };
     let avail_w = ui.available_width();
-    let show_nudges = !compact && !catchup_active && avail_w >= 815.0;
+    let show_nudges =
+        !compact && !catchup_active && avail_w >= if show_inline_undo { 940.0 } else { 875.0 };
     let from_w = if recorded == 0 {
         0.0
     } else if show_nudges {
-        270.0
+        290.0
     } else {
-        155.0
+        176.0
     };
-    let cont_w = if compact { 80.0 } else { 104.0 } + from_w;
-    let mode_w = if compact { 182.0 } else { 228.0 } + if show_inline_undo { 68.0 } else { 0.0 };
-    let short_catchup = catchup_active && avail_w < 365.0;
+    let cont_w = if compact { 90.0 } else { 120.0 } + from_w;
+    let mode_w = if compact { 208.0 } else { 260.0 } + if show_inline_undo { 78.0 } else { 0.0 };
+    let short_catchup = catchup_active && avail_w < 385.0;
     let catchup_pill_w = if !catchup_active {
         0.0
     } else if short_catchup {
-        104.0
+        112.0
     } else {
-        172.0
+        180.0
     };
-    let speed_w = 165.0 + catchup_pill_w;
-    let multi_row = avail_w < cont_w + mode_w + speed_w + 36.0;
-    let narrow_row = avail_w < mode_w + speed_w + 24.0;
+    let speed_w = 186.0 + catchup_pill_w;
+    let multi_row = avail_w < cont_w + mode_w + speed_w + 42.0;
+    let narrow_row = avail_w < mode_w + speed_w + 28.0;
     let is_off = mode == TasMode::Off;
     let is_rec = mode == TasMode::Rec;
     let is_play = mode == TasMode::Play;
@@ -524,32 +525,45 @@ pub fn undo_redo_buttons(
     height: f32,
 ) -> (bool, bool) {
     let undo_count = if allow_step { history.undo_depth() } else { 0 };
-    let undo = ui
-        .add_enabled(
-            undo_count > 0,
-            egui::Button::new("\u{21A9}").min_size(egui::vec2(26.0, height)),
-        )
-        .on_hover_text(if allow_step {
-            format!("Undo · {} earlier state(s)  (Ctrl+Z)", undo_count)
-        } else {
-            "Enter a level to step history".to_string()
-        });
-    crate::probe::tag(&undo, "transport.undo");
-
     let redo_count = if allow_step { history.redo_depth() } else { 0 };
-    let redo = ui
-        .add_enabled(
-            redo_count > 0,
-            egui::Button::new("\u{21AA}").min_size(egui::vec2(26.0, height)),
-        )
-        .on_hover_text(if allow_step {
-            format!("Redo · {} later state(s)  (Ctrl+Y)", redo_count)
-        } else {
-            "Enter a level to step history".to_string()
-        });
-    crate::probe::tag(&redo, "transport.redo");
+    let draw_undo = |ui: &mut egui::Ui| {
+        let undo = ui
+            .add_enabled(
+                undo_count > 0,
+                egui::Button::new("\u{21A9}").min_size(egui::vec2(26.0, height)),
+            )
+            .on_hover_text(if allow_step {
+                format!("Undo · {} earlier state(s)  (Ctrl+Z)", undo_count)
+            } else {
+                "Enter a level to step history".to_string()
+            });
+        crate::probe::tag(&undo, "transport.undo");
+        undo.clicked()
+    };
+    let draw_redo = |ui: &mut egui::Ui| {
+        let redo = ui
+            .add_enabled(
+                redo_count > 0,
+                egui::Button::new("\u{21AA}").min_size(egui::vec2(26.0, height)),
+            )
+            .on_hover_text(if allow_step {
+                format!("Redo · {} later state(s)  (Ctrl+Y)", redo_count)
+            } else {
+                "Enter a level to step history".to_string()
+            });
+        crate::probe::tag(&redo, "transport.redo");
+        redo.clicked()
+    };
 
-    (undo.clicked(), redo.clicked())
+    if ui.layout().main_dir() == egui::Direction::RightToLeft {
+        let redo_clicked = draw_redo(ui);
+        let undo_clicked = draw_undo(ui);
+        (undo_clicked, redo_clicked)
+    } else {
+        let undo_clicked = draw_undo(ui);
+        let redo_clicked = draw_redo(ui);
+        (undo_clicked, redo_clicked)
+    }
 }
 
 pub(crate) fn parse_continue_frame(text: &str, recorded: u32) -> Option<u32> {
@@ -623,56 +637,101 @@ mod tests {
         use eframe::egui;
         use tas_shared::TasMode;
 
-        for (width, compact) in [(465.0_f32, true), (765.0_f32, false), (856.0_f32, false)] {
-            let ctx = egui::Context::default();
-            let history = RecordingHistory::new(8);
-            let mut from = 2200;
-            let mut from_text = "2200".to_string();
-            let mut speed = 1.0_f32;
-            let mut used_max_x = 0.0_f32;
-            let mut avail_max_x = 0.0_f32;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 200.0),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::none())
-                        .show(ctx, |ui| {
-                            avail_max_x = ui.max_rect().right();
-                            let _ = show(
-                                ui,
-                                TransportProps {
-                                    mode: TasMode::Play,
-                                    recorded: 4696,
-                                    current_tick: 1200,
-                                    timer_anchor: 300,
-                                    continue_from: &mut from,
-                                    continue_from_text: &mut from_text,
-                                    playback_speed: &mut speed,
-                                    cont_catchup_speed: 256.0,
-                                    history: &history,
-                                    catchup_active: true,
-                                    cycle_running: true,
-                                    resume_speed: 1.0,
-                                    arming_allowed: true,
-                                    show_inline_undo: false,
-                                    allow_undo_step: true,
-                                    compact,
-                                },
-                            );
-                            used_max_x = ui.min_rect().right();
-                        });
-                },
-            );
-            assert!(
-                used_max_x <= avail_max_x + 1.0,
-                "width {width} overflowed: used {used_max_x} > avail {avail_max_x}"
-            );
+        for (width, compact) in [
+            (400.0_f32, true),
+            (465.0_f32, true),
+            (550.0_f32, true),
+            (765.0_f32, false),
+            (856.0_f32, false),
+            (950.0_f32, false),
+        ] {
+            for catchup_active in [false, true] {
+                for show_inline_undo in [false, true] {
+                    let ctx = egui::Context::default();
+                    crate::theme::apply_visuals(&ctx);
+                    let history = RecordingHistory::new(8);
+                    let mut from = 2200;
+                    let mut from_text = "2200".to_string();
+                    let mut speed = 1.0_f32;
+                    let mut used_max_x = 0.0_f32;
+                    let mut avail_max_x = 0.0_f32;
+                    let _ = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 200.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default()
+                                .frame(egui::Frame::none())
+                                .show(ctx, |ui| {
+                                    avail_max_x = ui.max_rect().right();
+                                    let _ = show(
+                                        ui,
+                                        TransportProps {
+                                            mode: TasMode::Play,
+                                            recorded: 4696,
+                                            current_tick: 1200,
+                                            timer_anchor: 300,
+                                            continue_from: &mut from,
+                                            continue_from_text: &mut from_text,
+                                            playback_speed: &mut speed,
+                                            cont_catchup_speed: 256.0,
+                                            history: &history,
+                                            catchup_active,
+                                            cycle_running: catchup_active,
+                                            resume_speed: 1.0,
+                                            arming_allowed: true,
+                                            show_inline_undo,
+                                            allow_undo_step: true,
+                                            compact,
+                                        },
+                                    );
+                                    used_max_x = ui.min_rect().right();
+                                });
+                        },
+                    );
+                    assert!(
+                        used_max_x <= avail_max_x + 1.0,
+                        "width {width} (compact={compact}, catchup={catchup_active}, undo={show_inline_undo}) overflowed: used {used_max_x} > avail {avail_max_x}"
+                    );
+                }
+            }
         }
+    }
+
+    #[test]
+    fn undo_button_stays_left_of_redo_in_rtl_header() {
+        use super::undo_redo_buttons;
+        use crate::recording::RecordingHistory;
+        use eframe::egui;
+
+        let ctx = egui::Context::default();
+        let history = RecordingHistory::new(4);
+        crate::probe::clear();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 60.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let _ = undo_redo_buttons(ui, &history, true, 22.0);
+                    });
+                });
+            },
+        );
+        let undo_x = crate::probe::rect("transport.undo").unwrap().center().x;
+        let redo_x = crate::probe::rect("transport.redo").unwrap().center().x;
+        assert!(
+            undo_x < redo_x,
+            "undo ({undo_x}) must appear left of redo ({redo_x}) even in RTL layout"
+        );
     }
 }

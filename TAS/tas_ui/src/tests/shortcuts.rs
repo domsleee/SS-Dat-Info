@@ -243,3 +243,22 @@ fn shortcuts_follow_the_button_rule() {
     let line = only_log(&app.shortcut_arm("Global F9 (in-game): REC", TasCommand::ArmRec));
     assert!(line.contains("enter a level first"), "{line}");
 }
+
+#[test]
+fn undo_and_redo_shortcuts_are_blocked_in_main_menu_without_live_level() {
+    let mut app = idle_in_level_app(10);
+    let state = app.conn.shared.as_ref().unwrap().state();
+    let snap = crate::recording::RecordingSnapshot::from_state(state);
+    app.history.list.push_snapshot_data(snap, "FE run");
+    app.history.list.clear_selection();
+    app.conn.shared.as_mut().unwrap().state_mut().recorded_count = 0;
+    app.conn.shared.as_mut().unwrap().state_mut().game_in_game = 0;
+    app.conn.cycle_advance_at = std::time::Instant::now() - std::time::Duration::from_secs(5);
+
+    app.apply_transport_action(transport::Action::Undo);
+    assert_eq!(
+        app.conn.shared.as_ref().unwrap().state().recorded_count,
+        0,
+        "Ctrl+Z in Main Menu must not restore a track snapshot into the live buffer"
+    );
+}

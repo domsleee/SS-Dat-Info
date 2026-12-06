@@ -512,27 +512,22 @@ pub fn show(
                 } else {
                     0.0
                 };
-                let mut wheel_handled = false;
                 if pan_px.abs() > 0.0 {
                     let dt = (-pan_px / bar_width * view.span().max(1) as f32).round() as i64;
                     if dt != 0 {
                         view.pan(dt, total);
                     }
-                    wheel_handled = true;
                 } else if scroll.y.abs() > 0.0 {
                     let frac = ((p.x - bar_left) / bar_width).clamp(0.0, 1.0);
                     let cursor_tick = view.start as f32 + frac * view.span().max(1) as f32;
                     let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
                     view.zoom_at(cursor_tick, factor, total);
-                    wheel_handled = true;
-                }
-                if wheel_handled {
-                    ui.ctx().input_mut(|i| {
-                        i.raw_scroll_delta = egui::Vec2::ZERO;
-                        i.smooth_scroll_delta = egui::Vec2::ZERO;
-                    });
                 }
             }
+            ui.ctx().input_mut(|i| {
+                i.raw_scroll_delta = egui::Vec2::ZERO;
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
+            });
         }
         if edit.drag.is_none() {
             let middle_pan_dx = ui.input(|i| {
@@ -622,19 +617,22 @@ pub fn show(
         if tick_i < vs as i64 {
             tick_i += step as i64;
         }
-        let continue_tick = (*continue_from).min(total);
-        let cont_badge_rect = if continue_tick >= vs && continue_tick <= ve {
-            let px = to_px(continue_tick);
-            let badge_w = 34.0;
-            let bx0 = (px - badge_w * 0.5)
-                .clamp(bar_left + 1.0, (bar_right - badge_w).max(bar_left + 1.0));
-            Some(egui::Rect::from_min_max(
-                egui::pos2(bx0, rect.top() + 3.0),
-                egui::pos2(bx0 + badge_w, rows_top - 3.0),
-            ))
-        } else {
-            None
+        let mut continue_tick = (*continue_from).min(total);
+        let badge_for_tick = |tick: u32| -> Option<egui::Rect> {
+            if tick >= vs && tick <= ve {
+                let px = to_px(tick);
+                let badge_w = 34.0;
+                let bx0 = (px - badge_w * 0.5)
+                    .clamp(bar_left + 1.0, (bar_right - badge_w).max(bar_left + 1.0));
+                Some(egui::Rect::from_min_max(
+                    egui::pos2(bx0, rect.top() + 3.0),
+                    egui::pos2(bx0 + badge_w, rows_top - 3.0),
+                ))
+            } else {
+                None
+            }
         };
+        let mut cont_badge_rect = badge_for_tick(continue_tick);
 
         let mut last_label_right = bar_left - 8.0;
         while tick_i < ve as i64 {
@@ -867,6 +865,9 @@ pub fn show(
                         if frame != *continue_from {
                             *continue_from = frame;
                             outcome.continue_changed = true;
+                            continue_tick = frame.min(total);
+                            cont_badge_rect = badge_for_tick(continue_tick);
+                            ui.ctx().request_repaint();
                         }
                     }
                 }

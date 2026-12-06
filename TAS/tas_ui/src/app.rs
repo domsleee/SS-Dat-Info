@@ -426,12 +426,23 @@ impl TasApp {
                     .shared
                     .as_ref()
                     .is_some_and(|s| s.mode_volatile() == TasMode::Rec as u32);
+            let game_in_game = self
+                .conn
+                .shared
+                .as_ref()
+                .map(|s| s.state().game_in_game != 0)
+                .unwrap_or(false);
+            let menu_hidden = crate::panels::history::rows_hidden(
+                &self.history.list,
+                !self.arming_allowed(),
+                game_in_game,
+            );
             let nothing_to_step = match op {
                 BufferOperation::Undo => self.history.list.undo_depth() == 0,
                 BufferOperation::Redo => self.history.list.redo_depth() == 0,
                 _ => false,
             };
-            if !recording_active && nothing_to_step {
+            if !recording_active && (menu_hidden || nothing_to_step) {
                 return;
             }
         }
