@@ -3,6 +3,7 @@ use tas_shared::{TasCommand, TasMode};
 
 use crate::panels::timeline::format_game_time;
 use crate::recording::RecordingHistory;
+use crate::theme;
 
 pub enum Action {
     Send(TasCommand),
@@ -17,6 +18,7 @@ pub enum Action {
 pub struct TransportProps<'a> {
     pub mode: TasMode,
     pub recorded: u32,
+    pub current_tick: u32,
     pub timer_anchor: u32,
     pub continue_from: &'a mut u32,
     pub continue_from_text: &'a mut String,
@@ -27,6 +29,9 @@ pub struct TransportProps<'a> {
     pub cycle_running: bool,
     pub resume_speed: f32,
     pub arming_allowed: bool,
+    pub show_inline_undo: bool,
+    pub allow_undo_step: bool,
+    pub compact: bool,
 }
 
 pub(crate) fn arm_refusal(
@@ -66,12 +71,62 @@ pub(crate) fn resolve_continue_frame(
     }
 }
 
-fn lit(text: &str, active: bool, color: egui::Color32) -> egui::RichText {
-    let text = egui::RichText::new(text);
-    if active {
-        text.color(color).strong()
+fn vertical_rule(ui: &mut egui::Ui, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, height), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, theme::BORDER);
+}
+
+fn mode_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    shortcut: &str,
+    active: bool,
+    accent: egui::Color32,
+    enabled: bool,
+    compact: bool,
+) -> egui::Response {
+    let text = if compact {
+        label.to_string()
     } else {
-        text
+        format!("{label}  {shortcut}")
+    };
+    let fg = if active {
+        if enabled {
+            theme::TEXT_ON_ACCENT
+        } else {
+            egui::Color32::WHITE
+        }
+    } else if !enabled {
+        theme::TEXT_MUTED
+    } else {
+        theme::TEXT_PRIMARY
+    };
+    let rt = if active {
+        egui::RichText::new(text).color(fg).strong()
+    } else {
+        egui::RichText::new(text).color(fg)
+    };
+    let mut btn =
+        egui::Button::new(rt).min_size(egui::vec2(0.0, if compact { 26.0 } else { 30.0 }));
+    if active && enabled {
+        btn = btn.fill(accent).stroke(egui::Stroke::new(1.0_f32, accent));
+    } else if active {
+        let tint = egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 80);
+        btn = btn.fill(tint).stroke(egui::Stroke::new(1.5_f32, accent));
+    } else {
+        btn = btn
+            .fill(theme::BG_WELL)
+            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER));
+    }
+    if active && !enabled {
+        ui.scope(|ui| {
+            ui.visuals_mut().widgets.inactive.weak_bg_fill =
+                egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 80);
+            ui.add_enabled(false, btn)
+        })
+        .inner
+    } else {
+        ui.add_enabled(enabled, btn)
     }
 }
 
@@ -79,6 +134,7 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
     let TransportProps {
         mode,
         recorded,
+        current_tick,
         timer_anchor,
         continue_from,
         continue_from_text,
@@ -89,72 +145,68 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
         cycle_running,
         resume_speed,
         arming_allowed,
+        show_inline_undo,
+        allow_undo_step,
+        compact,
     } = props;
     let mut actions = Vec::new();
+    let btn_h = if compact { 26.0 } else { 30.0 };
+    let avail_w = ui.available_width();
+    let multi_row = avail_w < if show_inline_undo { 830.0 } else { 760.0 };
+    let narrow_row = avail_w < 460.0;
+    let is_off = mode == TasMode::Off;
+    let is_rec = mode == TasMode::Rec;
+    let is_play = mode == TasMode::Play;
 
-    ui.horizontal(|ui| {
-        let is_off = mode == TasMode::Off;
-        let is_rec = mode == TasMode::Rec;
-        let is_play = mode == TasMode::Play;
-
-        let rec_refusal = arm_refusal(TasCommand::ArmRec, mode, recorded, arming_allowed);
-        let rec_text = lit("\u{23FA} REC", is_rec, egui::Color32::from_rgb(255, 80, 80));
-        let rec = ui
-            .add_enabled(rec_refusal.is_none(), egui::Button::new(rec_text))
-            .on_disabled_hover_text(rec_refusal.unwrap_or("Unavailable"))
-            .on_hover_text("Record (F9)");
-        crate::probe::tag(&rec, "transport.rec");
-        if rec.clicked() {
-            actions.push(Action::RestartThen(TasCommand::ArmRec));
-        }
-
-        let play_refusal = arm_refusal(TasCommand::ArmPlay, mode, recorded, arming_allowed);
-        let play_text = lit(
-            "\u{25B6} PLAY",
-            is_play && !catchup_active,
-            egui::Color32::from_rgb(80, 200, 80),
-        );
-        let play = ui
-            .add_enabled(play_refusal.is_none(), egui::Button::new(play_text))
-            .on_disabled_hover_text(play_refusal.unwrap_or("Unavailable"))
-            .on_hover_text("Play (F10)");
-        crate::probe::tag(&play, "transport.play");
-        if play.clicked() {
-            actions.push(Action::RestartThen(TasCommand::ArmPlay));
-        }
-
-        let stop = ui
-            .add_enabled(!is_off || cycle_running, egui::Button::new("\u{23F9} STOP"))
-            .on_hover_text("Stop (F11 / Space)");
-        crate::probe::tag(&stop, "transport.stop");
-        if stop.clicked() {
-            actions.push(Action::Send(TasCommand::Stop));
-        }
-
-        ui.separator();
-
+    let mut render_cont_group = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
         let cont_refusal = arm_refusal(TasCommand::ArmContinue, mode, recorded, arming_allowed);
-        let cont_text = lit(
-            "\u{23ED} CONT",
-            catchup_active,
-            egui::Color32::from_rgb(80, 200, 80),
-        );
+        let cont_enabled = cont_refusal.is_none();
+        let cont_label = if compact {
+            "\u{23ED} CONT"
+        } else {
+            "\u{23ED} Continue  F12"
+        };
+        let mut cont_btn = egui::Button::new(
+            egui::RichText::new(cont_label)
+                .color(if cont_enabled {
+                    theme::TEXT_ON_ACCENT
+                } else {
+                    theme::TEXT_MUTED
+                })
+                .strong(),
+        )
+        .min_size(egui::vec2(0.0, btn_h))
+        .rounding(egui::Rounding::same(6.0));
+        if cont_enabled {
+            cont_btn = cont_btn.fill(theme::ACCENT_CONT).stroke(egui::Stroke::new(
+                if catchup_active { 2.0_f32 } else { 1.0_f32 },
+                if catchup_active {
+                    theme::CHIP_BLUE_FG
+                } else {
+                    theme::ACCENT_CONT
+                },
+            ));
+        } else {
+            cont_btn = cont_btn
+                .fill(theme::BG_WELL)
+                .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
+        }
         let cont = ui
-            .add_enabled(cont_refusal.is_none(), egui::Button::new(cont_text))
+            .add_enabled(cont_enabled, cont_btn)
             .on_disabled_hover_text(cont_refusal.unwrap_or("Unavailable"))
             .on_hover_text(format!(
-                "Continue from a specific frame · catch-up ×{}  (F12)",
+                "Continue from the staged frame · catch-up ×{}  (F12)",
                 cont_catchup_speed
             ));
         crate::probe::tag(&cont, "transport.cont");
         if cont.clicked() {
             match resolve_continue_frame(continue_from_text, continue_from, recorded) {
                 Ok(frame) => {
+                    actions.push(Action::SetContinueFrame(frame));
                     actions.push(Action::Log(format!(
                         "Continue recording from frame {} ({}x catch-up)",
                         frame, cont_catchup_speed
                     )));
-                    actions.push(Action::SetContinueFrame(frame));
                     actions.push(Action::RestartThen(TasCommand::ArmContinue));
                 }
                 Err(reason) => actions.push(Action::Log(format!("CONT ignored: {reason}"))),
@@ -162,104 +214,330 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
         }
 
         if recorded > 0 {
-            ui.label("from:");
-            ui.vertical(|ui| {
-                let text_valid = parse_continue_frame(continue_from_text, recorded).is_some();
-                let mut edit = egui::TextEdit::singleline(continue_from_text).hint_text("frame");
-                if !text_valid {
-                    edit = edit.text_color(egui::Color32::from_rgb(255, 110, 110));
-                }
-                let response = ui.add_sized([72.0, 22.0], edit);
-                crate::probe::tag(&response, "transport.from");
-                if response.changed() {
-                    if let Some(parsed) = parse_continue_frame(continue_from_text, recorded) {
-                        *continue_from = parsed;
-                    }
-                }
-                if response.lost_focus() {
-                    let _ = resolve_continue_frame(continue_from_text, continue_from, recorded);
-                }
-                let past_end = *continue_from > recorded;
-                let (sub_text, color) = if !text_valid {
-                    (
-                        "invalid frame".to_string(),
-                        egui::Color32::from_rgb(255, 100, 100),
-                    )
-                } else if past_end {
-                    (
-                        format!("past end · {}", recorded),
-                        egui::Color32::from_rgb(217, 123, 92),
-                    )
-                } else {
-                    (
-                        format_game_time(*continue_from, timer_anchor),
-                        egui::Color32::from_gray(140),
-                    )
-                };
-                ui.label(
-                    egui::RichText::new(sub_text)
-                        .size(9.0)
-                        .color(color)
-                        .monospace(),
-                );
-            });
+            let text_valid = parse_continue_frame(continue_from_text, recorded).is_some();
+            let stroke_color = if !text_valid {
+                theme::ACCENT_ERR
+            } else {
+                theme::BORDER
+            };
+            egui::Frame::none()
+                .fill(theme::BG_WELL)
+                .stroke(egui::Stroke::new(1.0_f32, stroke_color))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(
+                            egui::RichText::new("From")
+                                .size(11.0)
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        let mut edit = egui::TextEdit::singleline(continue_from_text)
+                            .hint_text("tick")
+                            .frame(false);
+                        if !text_valid {
+                            edit = edit.text_color(theme::CHIP_RED_FG);
+                        }
+                        let response = ui
+                            .add_sized([48.0, btn_h - 6.0], edit)
+                            .on_hover_text(if catchup_active {
+                                "Frame to continue from on the NEXT CONT (current splice stays fixed)"
+                            } else {
+                                "Frame tick to splice from (0..=recorded)"
+                            });
+                        crate::probe::tag(&response, "transport.from");
+                        if response.changed() {
+                            if let Some(parsed) = parse_continue_frame(continue_from_text, recorded)
+                            {
+                                *continue_from = parsed;
+                            }
+                        }
+                        if response.lost_focus() {
+                            let _ =
+                                resolve_continue_frame(continue_from_text, continue_from, recorded);
+                        }
+
+                        let raw_val = continue_from_text.trim().parse::<u32>().ok();
+                        let (sub_text, sub_color) = if !text_valid {
+                            ("invalid".to_string(), theme::CHIP_RED_FG)
+                        } else if raw_val.is_some_and(|v| v > recorded) {
+                            (format!("\u{2192}{recorded}"), theme::ACCENT_WARN)
+                        } else {
+                            (
+                                format_game_time(*continue_from, timer_anchor),
+                                theme::TEXT_SECONDARY,
+                            )
+                        };
+                        ui.label(
+                            egui::RichText::new(sub_text)
+                                .size(11.0)
+                                .color(sub_color)
+                                .monospace(),
+                        );
+
+                        if !compact && avail_w >= 820.0 {
+                            for (label, delta) in [("-10", -10i32), ("-1", -1), ("+1", 1), ("+10", 10)]
+                            {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(label)
+                                                .size(10.0)
+                                                .monospace()
+                                                .color(theme::TEXT_SECONDARY),
+                                        )
+                                        .fill(theme::BG_PANEL)
+                                        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                                        .min_size(egui::vec2(20.0, 20.0)),
+                                    )
+                                    .on_hover_text(format!("Shift From by {label} tick(s)"))
+                                    .clicked()
+                                {
+                                    let next = (*continue_from as i64 + delta as i64)
+                                        .clamp(0, recorded as i64)
+                                        as u32;
+                                    *continue_from = next;
+                                    *continue_from_text = next.to_string();
+                                }
+                            }
+                        }
+
+                        let snap_target = current_tick.min(recorded);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Now")
+                                        .size(11.0)
+                                        .color(theme::TEXT_PRIMARY),
+                                )
+                                .fill(theme::BG_PANEL)
+                                .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                                .min_size(egui::vec2(0.0, 20.0)),
+                            )
+                            .on_hover_text(format!("Set From to current tick ({snap_target})"))
+                            .clicked()
+                        {
+                            *continue_from = snap_target;
+                            *continue_from_text = snap_target.to_string();
+                        }
+                    });
+                });
+        }
+    };
+
+    let render_transport_buttons = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+        let play_refusal = arm_refusal(TasCommand::ArmPlay, mode, recorded, arming_allowed);
+        let play = mode_button(
+            ui,
+            "\u{25B6} Play",
+            "F10",
+            is_play && !catchup_active,
+            theme::ACCENT_PLAY,
+            play_refusal.is_none(),
+            compact,
+        )
+        .on_disabled_hover_text(play_refusal.unwrap_or("Unavailable"))
+        .on_hover_text("Play the current take from the start (F10)");
+        crate::probe::tag(&play, "transport.play");
+        if play.clicked() {
+            actions.push(Action::RestartThen(TasCommand::ArmPlay));
         }
 
-        ui.separator();
-
-        let undo_count = history.undo_depth();
-        let undo = ui
-            .add_enabled(undo_count > 0, egui::Button::new("\u{21A9}"))
-            .on_hover_text(format!("Undo · {} earlier state(s)  (Ctrl+Z)", undo_count));
-        crate::probe::tag(&undo, "transport.undo");
-        if undo.clicked() {
-            actions.push(Action::Undo);
+        let rec_refusal = arm_refusal(TasCommand::ArmRec, mode, recorded, arming_allowed);
+        let rec_enabled = rec_refusal.is_none();
+        let rec_label = if compact {
+            "\u{23FA} Rec"
+        } else {
+            "\u{23FA} New"
+        };
+        let rec = mode_button(
+            ui,
+            rec_label,
+            "F9",
+            is_rec,
+            theme::ACCENT_REC,
+            rec_enabled,
+            compact,
+        )
+        .on_disabled_hover_text(rec_refusal.unwrap_or("Unavailable"))
+        .on_hover_text("Record a fresh take from the start (F9)");
+        crate::probe::tag(&rec, "transport.rec");
+        if rec.clicked() {
+            actions.push(Action::RestartThen(TasCommand::ArmRec));
         }
-        let redo_count = history.redo_depth();
-        let redo = ui
-            .add_enabled(redo_count > 0, egui::Button::new("\u{21AA}"))
-            .on_hover_text(format!("Redo · {} later state(s)  (Ctrl+Y)", redo_count));
-        crate::probe::tag(&redo, "transport.redo");
-        if redo.clicked() {
-            actions.push(Action::Redo);
+
+        let stop = mode_button(
+            ui,
+            "\u{23F9} Stop",
+            "F11",
+            false,
+            theme::ACCENT_OFF,
+            !is_off || cycle_running,
+            compact,
+        )
+        .on_hover_text("Stop recording or playback (F11 / Space)");
+        crate::probe::tag(&stop, "transport.stop");
+        if stop.clicked() {
+            actions.push(Action::Send(TasCommand::Stop));
         }
 
-        ui.separator();
+        if show_inline_undo {
+            vertical_rule(ui, btn_h - 6.0);
+            let (undo_clicked, redo_clicked) = undo_redo_buttons(
+                ui,
+                history,
+                allow_undo_step,
+                if compact { 26.0 } else { 30.0 },
+            );
+            if undo_clicked {
+                actions.push(Action::Undo);
+            }
+            if redo_clicked {
+                actions.push(Action::Redo);
+            }
+        }
+    };
+
+    let mut render_speed_group = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+        if catchup_active {
+            theme::pill(
+                ui,
+                format!("×{} catch-up · resume:", cont_catchup_speed),
+                theme::CHIP_AMBER_BG,
+                theme::CHIP_AMBER_FG,
+                11.0,
+            );
+        }
 
         let selected = if catchup_active {
             resume_speed
         } else {
             *playback_speed
         };
-        for &spd in &[0.25f32, 0.5, 1.0, 2.0] {
-            let label = format!("{}x", spd);
-            let btn = egui::Button::new(&label);
-            let btn = if (selected - spd).abs() < 0.005 {
-                btn.fill(egui::Color32::from_rgb(70, 70, 120))
-            } else {
-                btn
-            };
-            if ui.add(btn).clicked() {
-                if catchup_active {
-                    actions.push(Action::SetResumeSpeed(spd));
-                } else {
-                    *playback_speed = spd;
-                    actions.push(Action::Log(format!("Playback speed: {}x", spd)));
-                }
-            }
-        }
-        if catchup_active {
-            ui.label(
-                egui::RichText::new(format!("catching up {}x…", cont_catchup_speed))
-                    .color(egui::Color32::from_rgb(200, 160, 60)),
-            );
-        }
-    });
+        egui::Frame::none()
+            .fill(theme::BG_PANEL)
+            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+            .rounding(egui::Rounding::same(6.0))
+            .inner_margin(egui::Margin::same(2.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for &spd in &[0.25f32, 0.5, 1.0, 2.0] {
+                        let is_sel = (selected - spd).abs() < 0.005;
+                        let label = format!("{}×", spd);
+                        let fg = if is_sel {
+                            egui::Color32::WHITE
+                        } else {
+                            theme::TEXT_SECONDARY
+                        };
+                        let mut btn = egui::Button::new(
+                            egui::RichText::new(&label).monospace().size(11.5).color(fg),
+                        )
+                        .min_size(egui::vec2(0.0, btn_h - 6.0))
+                        .rounding(egui::Rounding::same(4.0));
+                        if is_sel {
+                            btn = btn
+                                .fill(theme::CHIP_BLUE_BG)
+                                .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT_CONT));
+                        } else {
+                            btn = btn
+                                .fill(egui::Color32::TRANSPARENT)
+                                .stroke(egui::Stroke::NONE);
+                        }
+                        if ui.add(btn).clicked() {
+                            if catchup_active {
+                                actions.push(Action::SetResumeSpeed(spd));
+                            } else {
+                                *playback_speed = spd;
+                                actions.push(Action::Log(format!("Playback speed: {}x", spd)));
+                            }
+                        }
+                    }
+                });
+            });
+    };
+
+    if !multi_row {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            render_cont_group(ui, &mut actions);
+            vertical_rule(ui, btn_h - 6.0);
+            render_transport_buttons(ui, &mut actions);
+            vertical_rule(ui, btn_h - 6.0);
+            render_speed_group(ui, &mut actions);
+        });
+    } else if !narrow_row {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                render_cont_group(ui, &mut actions);
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                render_transport_buttons(ui, &mut actions);
+                vertical_rule(ui, btn_h - 6.0);
+                render_speed_group(ui, &mut actions);
+            });
+        });
+    } else {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                render_cont_group(ui, &mut actions);
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                render_transport_buttons(ui, &mut actions);
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                render_speed_group(ui, &mut actions);
+            });
+        });
+    }
 
     actions
 }
 
-fn parse_continue_frame(text: &str, recorded: u32) -> Option<u32> {
+pub fn undo_redo_buttons(
+    ui: &mut egui::Ui,
+    history: &RecordingHistory,
+    allow_step: bool,
+    height: f32,
+) -> (bool, bool) {
+    let undo_count = if allow_step { history.undo_depth() } else { 0 };
+    let undo = ui
+        .add_enabled(
+            undo_count > 0,
+            egui::Button::new("\u{21A9}").min_size(egui::vec2(26.0, height)),
+        )
+        .on_hover_text(if allow_step {
+            format!("Undo · {} earlier state(s)  (Ctrl+Z)", undo_count)
+        } else {
+            "Enter a level to step history".to_string()
+        });
+    crate::probe::tag(&undo, "transport.undo");
+
+    let redo_count = if allow_step { history.redo_depth() } else { 0 };
+    let redo = ui
+        .add_enabled(
+            redo_count > 0,
+            egui::Button::new("\u{21AA}").min_size(egui::vec2(26.0, height)),
+        )
+        .on_hover_text(if allow_step {
+            format!("Redo · {} later state(s)  (Ctrl+Y)", redo_count)
+        } else {
+            "Enter a level to step history".to_string()
+        });
+    crate::probe::tag(&redo, "transport.redo");
+
+    (undo.clicked(), redo.clicked())
+}
+
+pub(crate) fn parse_continue_frame(text: &str, recorded: u32) -> Option<u32> {
     text.trim()
         .parse::<u32>()
         .ok()
@@ -268,12 +546,13 @@ fn parse_continue_frame(text: &str, recorded: u32) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use tas_shared::TasMode;
+    use super::resolve_continue_frame;
 
     #[test]
     fn arm_refusal_mirrors_button_enablement() {
         use super::arm_refusal;
-        use tas_shared::TasCommand;
+        use tas_shared::{TasCommand, TasMode};
+
         for cmd in [
             TasCommand::ArmRec,
             TasCommand::ArmPlay,
@@ -307,7 +586,6 @@ mod tests {
 
     #[test]
     fn resolve_continue_frame_refuses_text_and_clamps_numbers() {
-        use super::resolve_continue_frame;
         let mut text = "abc".to_string();
         let mut from = 100;
         let err = resolve_continue_frame(&mut text, &mut from, 4696).unwrap_err();

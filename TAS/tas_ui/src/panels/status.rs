@@ -1,16 +1,15 @@
 use eframe::egui;
 use tas_shared::{TasMode, TasSharedState};
 
-use crate::panels::timeline::format_game_time;
-
-const STATUS_CARD_WIDTH: f32 = 560.0;
+use crate::theme;
 
 pub struct StatusProps<'a> {
     pub in_game: bool,
+    pub catchup_active: bool,
+    pub cont_catchup_speed: f32,
     pub cycle_status: Option<&'a str>,
     pub finished_at_tick: Option<u32>,
-    pub loaded_physics: Option<&'a str>,
-    pub loaded_rider: Option<&'a str>,
+    pub compact: bool,
 }
 
 pub struct DriftBannerInfo {
@@ -20,7 +19,7 @@ pub struct DriftBannerInfo {
     pub first_tick: Option<usize>,
 }
 
-fn level_name_from_id(id: u32) -> Option<&'static str> {
+pub fn level_name_from_id(id: u32) -> Option<&'static str> {
     const NAMES: [&str; 10] = [
         "Forest Easy",
         "Forest Medium",
@@ -36,169 +35,340 @@ fn level_name_from_id(id: u32) -> Option<&'static str> {
     NAMES.get(id as usize).copied()
 }
 
-const WARN: egui::Color32 = egui::Color32::from_rgb(255, 140, 60);
-const DIM: egui::Color32 = egui::Color32::from_gray(150);
-
-fn stamp_row(ui: &mut egui::Ui, live: &str, loaded: Option<&str>, hover: &str, kind: &str) {
-    ui.label(egui::RichText::new(live).color(DIM).size(12.0))
-        .on_hover_text(hover);
+pub fn stamp_chip(ui: &mut egui::Ui, live: &str, loaded: Option<&str>, hover: &str, kind: &str) {
+    ui.label(
+        egui::RichText::new(live)
+            .color(theme::TEXT_SECONDARY)
+            .size(11.5),
+    )
+    .on_hover_text(hover);
     if loaded.is_some_and(|stamp| stamp != live) {
-        ui.label(egui::RichText::new("\u{26A0}").color(WARN).size(12.0))
-            .on_hover_text(format!(
-                "{} mismatch\nLive: {}\nTake: {}",
-                kind,
-                live,
-                loaded.unwrap_or("?")
-            ));
+        theme::pill(
+            ui,
+            format!("\u{26A0} {kind}"),
+            theme::CHIP_AMBER_BG,
+            theme::CHIP_AMBER_FG,
+            10.5,
+        )
+        .on_hover_text(format!(
+            "{} mismatch\nLive: {}\nTake: {}",
+            kind,
+            live,
+            loaded.unwrap_or("?")
+        ));
     }
 }
 
-pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProps) {
-    let mode_color = match state.mode_enum() {
-        TasMode::Off => egui::Color32::GRAY,
-        TasMode::Rec => egui::Color32::from_rgb(255, 80, 80),
-        TasMode::Play => egui::Color32::from_rgb(80, 200, 80),
-    };
+fn format_hud_clock(race_cs: u32) -> Option<String> {
+    (race_cs != u32::MAX).then(|| {
+        format!(
+            "{:01}:{:02}.{:02}",
+            race_cs / 6000,
+            (race_cs % 6000) / 100,
+            race_cs % 100
+        )
+    })
+}
+
+fn mode_badge_and_note<'a>(
+    mode: TasMode,
+    state: &TasSharedState,
+    props: &'a StatusProps<'a>,
+) -> (&'static str, egui::Color32, String) {
+    if props.catchup_active {
+        let target = state.continue_from_frame;
+        let note = if let Some(phase) = props.cycle_status {
+            phase.to_string()
+        } else if target > 0 {
+            format!(
+                "Catching up to {}t at ×{}",
+                target, props.cont_catchup_speed
+            )
+        } else {
+            format!("Catching up at ×{}", props.cont_catchup_speed)
+        };
+        return ("CONT", theme::ACCENT_CONT, note);
+    }
+    match mode {
+        TasMode::Play => (
+            "PLAY",
+            theme::ACCENT_PLAY,
+            props.cycle_status.unwrap_or("Replaying take").to_string(),
+        ),
+        TasMode::Rec => (
+            "REC",
+            theme::ACCENT_REC,
+            props
+                .cycle_status
+                .unwrap_or("Recording live keys")
+                .to_string(),
+        ),
+        TasMode::Off => {
+            let note = if let Some(phase) = props.cycle_status {
+                phase.to_string()
+            } else if !props.in_game {
+                "Paused / in menu".to_string()
+            } else if state.recorded_count > 0 {
+                "Stopped · inputs editable".to_string()
+            } else {
+                "Ready · press New (F9) to record".to_string()
+            };
+            ("OFF", theme::ACCENT_OFF, note)
+        }
+    }
+}
+
+fn progress_fraction(mode: TasMode, state: &TasSharedState, catchup_active: bool) -> f32 {
+    if catchup_active && state.continue_from_frame > 0 {
+        return (state.playback_pos as f32 / state.continue_from_frame as f32).clamp(0.0, 1.0);
+    }
+    match mode {
+        TasMode::Play if state.recorded_count > 0 => {
+            (state.playback_pos as f32 / state.recorded_count as f32).clamp(0.0, 1.0)
+        }
+        TasMode::Rec => 1.0,
+        _ => 0.0,
+    }
+}
+
+fn tick_summary(mode: TasMode, state: &TasSharedState, catchup_active: bool) -> String {
     let play_pos = state.playback_pos;
     let rec_count = state.recorded_count;
-    let headline = match state.mode_enum() {
-        TasMode::Play if play_pos > 0 && rec_count > 0 => {
+    if catchup_active && state.continue_from_frame > 0 {
+        return format!("{} / {}t", play_pos, state.continue_from_frame);
+    }
+    match mode {
+        TasMode::Play if rec_count > 0 => {
             let pct = (play_pos as f64 / rec_count as f64 * 100.0).min(100.0);
-            format!(
-                "{} {} / {} ticks ({:.0}%)",
-                state.mode_str(),
-                play_pos,
-                rec_count,
-                pct
-            )
+            format!("{play_pos} / {rec_count} · {pct:.0}%")
         }
-        TasMode::Rec if rec_count > 0 => format!("{} {} ticks", state.mode_str(), rec_count),
-        _ => state.mode_str().to_string(),
-    };
+        TasMode::Rec => format!("{rec_count}t · rec"),
+        _ if rec_count > 0 => format!("{rec_count} ticks"),
+        _ => "empty take".to_string(),
+    }
+}
+
+fn metric_tile(ui: &mut egui::Ui, label: &str, value: String, unit: Option<&str>, size: f32) {
+    theme::well_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            egui::RichText::new(label)
+                .size(10.0)
+                .color(theme::TEXT_MUTED),
+        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                egui::RichText::new(value)
+                    .monospace()
+                    .strong()
+                    .size(size)
+                    .color(theme::TEXT_PRIMARY),
+            );
+            if let Some(u) = unit {
+                ui.label(
+                    egui::RichText::new(u)
+                        .size(11.0)
+                        .color(theme::TEXT_SECONDARY),
+                );
+            }
+        });
+    });
+}
+
+pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProps) {
+    let mode = state.mode_enum();
+    let (mode_label, mode_color, mode_note) = mode_badge_and_note(mode, state, props);
     let vx = state.velocity_x as f64;
     let vy = state.velocity_y as f64;
     let vz = state.velocity_z as f64;
     let speed_kmh = (vx * vx + vy * vy + vz * vz).sqrt() * 360.0;
+    let race_clock = tas_shared::race_clock::race_clock(state);
+    let race_cs = tas_shared::race_clock::hud_time_cs(state).unwrap_or(u32::MAX);
+    let hud_clock = format_hud_clock(race_cs);
+    let clock_text = hud_clock.as_deref().unwrap_or("0:00.00");
+    let clock_color = if props.finished_at_tick.is_some() {
+        theme::ACCENT_GOLD
+    } else if hud_clock.is_some() {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_MUTED
+    };
+    let clock_hover = || {
+        let suffix = race_clock
+            .and_then(|c| tas_shared::race_clock::ticks(c.seconds, 70_000))
+            .map_or(String::new(), |ticks| format!(" ({ticks} race ticks)"));
+        format!("Race time from the game's own HUD clock{suffix}")
+    };
+    let frac = progress_fraction(mode, state, props.catchup_active);
+    let ticks_text = tick_summary(mode, state, props.catchup_active);
 
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        let card_w = STATUS_CARD_WIDTH.min(ui.available_width());
-        ui.set_min_width(card_w);
-        ui.set_max_width(card_w);
-
-        let card_level = tas_shared::resolved_level_id(state).and_then(level_name_from_id);
-        let live_physics =
-            tas_shared::physics_mode_label(state.renderer_id, state.fpu_control_word);
-        let (rider_character, rider_stance) = tas_shared::rider_pair(state);
-        let live_rider = tas_shared::rider_label(rider_character, rider_stance);
-        let race_clock = tas_shared::race_clock::race_clock(state);
-        let race_cs = tas_shared::race_clock::hud_time_cs(state).unwrap_or(u32::MAX);
-
-        ui.horizontal(|ui| {
-            ui.colored_label(
-                mode_color,
-                egui::RichText::new(headline).strong().size(16.0),
-            );
-            if let Some(phase) = props.cycle_status {
+    if props.compact || ui.available_width() < 700.0 {
+        theme::compact_card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                theme::pill(ui, mode_label, mode_color, theme::TEXT_ON_ACCENT, 10.5);
                 ui.label(
-                    egui::RichText::new(phase)
-                        .color(egui::Color32::from_rgb(200, 175, 90))
-                        .size(12.0),
+                    egui::RichText::new(clock_text)
+                        .monospace()
+                        .strong()
+                        .size(16.0)
+                        .color(clock_color),
+                )
+                .on_hover_text(clock_hover());
+                if let Some(t) = props.finished_at_tick {
+                    ui.label(egui::RichText::new("\u{1F3C1}").size(14.0))
+                        .on_hover_text(format!("Finished and auto-stopped at tick {t}"));
+                }
+                ui.label(
+                    egui::RichText::new(&ticks_text)
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
-            }
-            if let Some(t) = props.finished_at_tick {
-                ui.label(egui::RichText::new("\u{1F3C1}").size(16.0))
-                    .on_hover_text(format!(
-                        "Recording crossed the finish line at tick {} and was auto-stopped",
-                        t
-                    ));
-            }
-            if race_cs != u32::MAX {
-                let t = format!(
-                    "\u{23F1} {:01}:{:02}.{:02}",
-                    race_cs / 6000,
-                    (race_cs % 6000) / 100,
-                    race_cs % 100
+                ui.label(
+                    egui::RichText::new(format!("{:.1} km/h", speed_kmh))
+                        .monospace()
+                        .size(11.5)
+                        .color(theme::TEXT_PRIMARY),
                 );
-                let clock_color = if props.finished_at_tick.is_some() {
-                    egui::Color32::from_rgb(235, 205, 90)
-                } else {
-                    egui::Color32::from_gray(170)
-                };
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(t)
-                            .monospace()
-                            .color(clock_color)
-                            .size(12.0),
-                    )
-                    .on_hover_ui(|ui| {
-                        let suffix = race_clock
-                            .and_then(|c| tas_shared::race_clock::ticks(c.seconds, 70_000))
-                            .map_or(String::new(), |ticks| format!(" ({ticks} race ticks)"));
-                        ui.label(format!(
-                            "Race time from the game's own clock, as the HUD shows it{suffix}"
-                        ));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "({:.1}, {:.1}, {:.1})",
+                        state.player_x, state.player_y, state.player_z
+                    ))
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
+                );
+            });
+            if frac > 0.0 {
+                ui.add_space(3.0);
+                let (bar, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 3.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(bar, 1.5, theme::BG_WELL);
+                let fill = egui::Rect::from_min_size(
+                    bar.min,
+                    egui::vec2(bar.width() * frac, bar.height()),
+                );
+                ui.painter().rect_filled(fill, 1.5, mode_color);
+            }
+        });
+        return;
+    }
+
+    theme::card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let avail = ui.available_width();
+        let left_w = 272.0_f32.min(avail * 0.42);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        theme::pill(ui, mode_label, mode_color, theme::TEXT_ON_ACCENT, 10.5);
+                        if let Some(t) = props.finished_at_tick {
+                            ui.label(egui::RichText::new("\u{1F3C1}").size(14.0))
+                                .on_hover_text(format!(
+                                "Recording crossed the finish line at tick {} and was auto-stopped",
+                                t
+                            ));
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&mode_note)
+                                    .size(11.5)
+                                    .color(theme::TEXT_SECONDARY),
+                            )
+                            .truncate(),
+                        );
                     });
-                });
-            }
-        });
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(clock_text)
+                                .monospace()
+                                .strong()
+                                .size(25.0)
+                                .color(clock_color),
+                        )
+                        .on_hover_text(clock_hover());
+                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                            ui.add_space(5.0);
+                            ui.label(
+                                egui::RichText::new(&ticks_text)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(theme::TEXT_SECONDARY),
+                            );
+                        });
+                    });
+                },
+            );
 
-        ui.horizontal_wrapped(|ui| {
-            if props.in_game {
-                let level = card_level.unwrap_or("Level resolving…");
-                ui.label(
-                    egui::RichText::new(format!("\u{1F3AE} {}", level))
-                        .color(egui::Color32::from_rgb(90, 200, 120))
-                        .size(12.0),
-                )
-                .on_hover_text("Current level");
-            } else {
-                ui.label(
-                    egui::RichText::new("\u{23F8} Paused / In Menu")
-                        .color(egui::Color32::from_rgb(190, 155, 90))
-                        .size(12.0),
-                )
-                .on_hover_text("Enter or unpause a level to enable REC, PLAY, and CONT");
-            }
-            if let Some(live) = live_physics.as_deref() {
-                stamp_row(
-                    ui,
-                    live,
-                    props.loaded_physics,
-                    "Renderer / x87 precision the game thread runs the physics at \
-                     (DirectX 6/7 = 24-bit, OpenGL = 53-bit). A take recorded under \
-                     the other mode rounds differently and will not replay bit-exact.",
-                    "Physics",
+            let right_w = (ui.available_width()).max(260.0);
+            let gap = 6.0;
+            let speed_w = 108.0_f32.min(right_w * 0.24);
+            let rem = (right_w - speed_w - gap * 2.0).max(160.0);
+            let pos_w = rem * 0.54;
+            let vel_w = rem - pos_w;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(speed_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        metric_tile(ui, "SPEED", format!("{:.1}", speed_kmh), Some("km/h"), 15.5);
+                    },
                 );
-            }
-            if let Some(live) = live_rider.as_deref() {
-                stamp_row(
-                    ui,
-                    live,
-                    props.loaded_rider,
-                    "Character and stance the human rider is using. The physics differ \
-                     per character and per stance, so a take recorded as another rider \
-                     will not line up.",
-                    "Rider",
+                ui.allocate_ui_with_layout(
+                    egui::vec2(pos_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        metric_tile(
+                            ui,
+                            "POSITION",
+                            format!(
+                                "{:.1}, {:.1}, {:.1}",
+                                state.player_x, state.player_y, state.player_z
+                            ),
+                            None,
+                            11.5,
+                        );
+                    },
                 );
-            }
+                ui.allocate_ui_with_layout(
+                    egui::vec2(vel_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        metric_tile(
+                            ui,
+                            "VELOCITY",
+                            format!(
+                                "{:.2}, {:.2}, {:.2}",
+                                state.velocity_x, state.velocity_y, state.velocity_z
+                            ),
+                            None,
+                            11.5,
+                        );
+                    },
+                );
+            });
         });
-
-        ui.separator();
-        ui.label(
-            egui::RichText::new(format!(
-                "Pos: ({:.1}, {:.1}, {:.1})    Speed: {:.1} km/h",
-                state.player_x, state.player_y, state.player_z, speed_kmh
-            ))
-            .monospace(),
-        );
-        ui.label(
-            egui::RichText::new(format!(
-                "Vel: ({:.2}, {:.2}, {:.2})",
-                state.velocity_x, state.velocity_y, state.velocity_z
-            ))
-            .monospace(),
-        );
+        ui.add_space(6.0);
+        let (bar, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.5), egui::Sense::hover());
+        ui.painter().rect_filled(bar, 2.0, theme::BG_WELL);
+        if frac > 0.0 {
+            let fill =
+                egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * frac, bar.height()));
+            ui.painter().rect_filled(fill, 2.0, mode_color);
+        }
     });
 }
 
@@ -220,84 +390,50 @@ pub fn drift_banner(ui: &mut egui::Ui, info: Option<&DriftBannerInfo>) -> bool {
             None => "DRIFT WARNING".to_string(),
         }
     };
-    let (bg, text, msg) = if max >= 1.0 {
+    let (bg, border, text, msg) = if max >= 1.0 || info.splice != 0 {
         (
-            egui::Color32::from_rgb(180, 30, 30),
+            egui::Color32::from_rgb(168, 32, 36),
+            egui::Color32::from_rgb(235, 92, 92),
             egui::Color32::WHITE,
-            format!("{}  (X={:.6}  Z={:.6})", title, info.dx, info.dz),
+            format!("{}   (X={:.6}  Z={:.6})", title, info.dx, info.dz),
         )
     } else {
         (
-            egui::Color32::from_rgb(180, 140, 20),
-            egui::Color32::BLACK,
-            format!("{}  (X={:.9}  Z={:.9})", title, info.dx, info.dz),
+            egui::Color32::from_rgb(196, 150, 32),
+            egui::Color32::from_rgb(245, 200, 82),
+            theme::TEXT_ON_ACCENT,
+            format!("{}   (X={:.9}  Z={:.9})", title, info.dx, info.dz),
         )
     };
     let mut dismissed = false;
     egui::Frame::none()
         .fill(bg)
-        .inner_margin(egui::Margin::symmetric(8.0, 6.0))
-        .rounding(4.0)
-        .show(ui, |ui: &mut egui::Ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(msg).color(text).strong().size(15.0));
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+        .rounding(6.0)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(msg).color(text).strong().size(13.5));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Dismiss").clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Dismiss").color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_black_alpha(70))
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                egui::Color32::from_white_alpha(60),
+                            )),
+                        )
+                        .clicked()
+                    {
                         dismissed = true;
                     }
                 });
             });
         });
-    ui.separator();
+    ui.add_space(4.0);
     dismissed
-}
-
-pub fn timeline_header(
-    ui: &mut egui::Ui,
-    state: &TasSharedState,
-    timer_anchor: u32,
-    watching_script: bool,
-) -> bool {
-    let total_time = format_game_time(state.recorded_count, timer_anchor);
-    let current_time = match state.mode_enum() {
-        TasMode::Play => Some(format_game_time(
-            state.playback_pos.min(state.recorded_count),
-            timer_anchor,
-        )),
-        TasMode::Rec => Some(total_time.clone()),
-        TasMode::Off => None,
-    };
-    let time_summary = current_time
-        .map(|current| format!("{} / {}", current, total_time))
-        .unwrap_or_else(|| format!("{} total", total_time));
-    let mut open_text_script = false;
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Input Timeline").strong());
-        ui.label(
-            egui::RichText::new(time_summary)
-                .monospace()
-                .size(12.0)
-                .color(egui::Color32::from_gray(165)),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button = egui::Button::new(
-                egui::RichText::new("↗ Text Script")
-                    .strong()
-                    .color(egui::Color32::from_gray(220)),
-            )
-            .fill(ui.visuals().widgets.inactive.weak_bg_fill)
-            .stroke(egui::Stroke::new(
-                1.0_f32,
-                egui::Color32::from_rgb(62, 86, 110),
-            ));
-            open_text_script = ui
-                .add_enabled(state.recorded_count > 0, button)
-                .on_hover_text("Write a .tas file and open it; edits reload on save")
-                .clicked();
-            if watching_script {
-                ui.weak("watching .tas");
-            }
-        });
-    });
-    open_text_script
 }

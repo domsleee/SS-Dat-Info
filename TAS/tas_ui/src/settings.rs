@@ -7,6 +7,8 @@ pub struct Settings {
     pub show_history: bool,
     pub show_config: bool,
     pub show_log: bool,
+    pub compact_layout: bool,
+    pub log_show_dll: bool,
 
     pub playback_speed: f32,
     pub cont_catchup_speed: f32,
@@ -17,9 +19,11 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            show_history: false,
+            show_history: true,
             show_config: false,
             show_log: false,
+            compact_layout: false,
+            log_show_dll: false,
             playback_speed: 1.0,
             cont_catchup_speed: 256.0,
             history_cap: 500,

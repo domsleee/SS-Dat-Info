@@ -1,19 +1,37 @@
 use crate::panels::input_script::{runs_from_log, InputEvent};
 use crate::recording::format_recording_duration;
+use crate::theme;
 use eframe::egui;
 use tas_shared::input_bits::{self, ALL};
 use tas_shared::{TasMode, TasSharedState};
 
 const ROW_COLORS: &[(u8, egui::Color32)] = &[
-    (input_bits::LEFT, egui::Color32::from_rgb(100, 149, 237)),
-    (input_bits::RIGHT, egui::Color32::from_rgb(255, 165, 0)),
-    (input_bits::UP, egui::Color32::from_rgb(50, 205, 50)),
-    (input_bits::DOWN, egui::Color32::from_rgb(220, 20, 60)),
-    (input_bits::JUMP, egui::Color32::from_rgb(186, 85, 211)),
-    (input_bits::SHIFT, egui::Color32::from_rgb(255, 215, 0)),
+    (input_bits::LEFT, egui::Color32::from_rgb(91, 155, 245)),
+    (input_bits::RIGHT, egui::Color32::from_rgb(242, 157, 56)),
+    (input_bits::UP, egui::Color32::from_rgb(70, 194, 122)),
+    (input_bits::DOWN, egui::Color32::from_rgb(229, 83, 75)),
+    (input_bits::JUMP, egui::Color32::from_rgb(176, 124, 240)),
+    (input_bits::SHIFT, egui::Color32::from_rgb(230, 195, 74)),
 ];
 
+const ROW_NAMES: [&str; 6] = ["Left", "Right", "Up", "Down", "Jump", "Shift"];
+const ROW_HEIGHT: f32 = 22.0;
+const COMPACT_ROW_HEIGHT: f32 = 18.0;
+const BLOCK_INSET: f32 = 3.0;
+const RULER_HEIGHT: f32 = 22.0;
+
+fn lane_height(compact: bool) -> f32 {
+    if compact {
+        COMPACT_ROW_HEIGHT
+    } else {
+        ROW_HEIGHT
+    }
+}
+
 const MIN_WINDOW: u32 = 60;
+const DEFAULT_WINDOW: u32 = 6000;
+const GRAB_MARGIN: f32 = 4.0;
+const MIN_LEN: u32 = 1;
 
 fn brush_start(t: i32, end: u32) -> u32 {
     t.min(end as i32 - MIN_WINDOW as i32).max(0) as u32
@@ -22,14 +40,6 @@ fn brush_start(t: i32, end: u32) -> u32 {
 fn brush_end(t: i32, start: u32, total: u32) -> u32 {
     t.max((start + MIN_WINDOW) as i32).min(total as i32).max(0) as u32
 }
-
-const DEFAULT_WINDOW: u32 = 6000;
-
-const GRAB_MARGIN: f32 = 4.0;
-
-const MIN_LEN: u32 = 1;
-
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(120, 180, 240);
 
 pub fn format_game_time(tick: u32, timer_anchor: u32) -> String {
     if tick < timer_anchor {
@@ -46,16 +56,21 @@ pub fn game_timer_anchor(state: &TasSharedState, take_level: Option<&str>) -> u3
         .unwrap_or(0)
 }
 
-fn mode_color(mode: TasMode) -> egui::Color32 {
-    match mode {
-        TasMode::Rec => egui::Color32::from_rgb(255, 80, 80),
-        TasMode::Play => egui::Color32::from_rgb(80, 200, 80),
-        TasMode::Off => egui::Color32::from_rgb(150, 150, 150),
-    }
-}
-
 fn row_index(bit: u8) -> Option<usize> {
     ROW_COLORS.iter().position(|(b, _)| *b == bit)
+}
+
+fn ruler_tick_step(span: u32, bar_width: f32) -> u32 {
+    const STEPS: [u32; 12] = [
+        10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
+    ];
+    let span_f = span.max(1) as f32;
+    for step in STEPS {
+        if (step as f32 / span_f) * bar_width >= 76.0 {
+            return step;
+        }
+    }
+    50000
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -231,11 +246,19 @@ pub struct TimelineEdit {
 }
 
 #[derive(Default)]
+pub struct TimelineProps {
+    pub watching_script: bool,
+    pub compact: bool,
+    pub catchup_active: bool,
+}
+
+#[derive(Default)]
 pub struct TimelineOutcome {
     pub continue_changed: bool,
     pub events: Option<Vec<InputEvent>>,
     pub commit_undo: bool,
     pub action_label: Option<String>,
+    pub open_text_script: bool,
 }
 
 fn edit_action_label(mode: DragMode, orig: InputEvent, now: InputEvent) -> String {
@@ -247,6 +270,149 @@ fn edit_action_label(mode: DragMode, orig: InputEvent, now: InputEvent) -> Strin
     }
 }
 
+fn render_toolbar(
+    ui: &mut egui::Ui,
+    total: u32,
+    editable: bool,
+    timer_anchor: u32,
+    view: &mut TimelineView,
+    props: &TimelineProps,
+    outcome: &mut TimelineOutcome,
+) {
+    let render_actions = |ui: &mut egui::Ui, view: &mut TimelineView, out: &mut TimelineOutcome| {
+        if total > 0 {
+            let zoom_btn = |ui: &mut egui::Ui, label: &str, hover: &str| {
+                ui.add(
+                    egui::Button::new(
+                        egui::RichText::new(label)
+                            .size(11.0)
+                            .color(theme::TEXT_PRIMARY),
+                    )
+                    .min_size(egui::vec2(24.0, 22.0)),
+                )
+                .on_hover_text(hover)
+            };
+            if zoom_btn(ui, "Fit", "Show the entire recording").clicked() {
+                view.fit(total);
+            }
+            if zoom_btn(ui, "\u{2212}", "Zoom out (-)").clicked() {
+                view.zoom_center(1.35, Some(total));
+            }
+            if zoom_btn(ui, "+", "Zoom in (+)").clicked() {
+                view.zoom_center(0.72, Some(total));
+            }
+        }
+        if props.watching_script {
+            theme::status_pill(
+                ui,
+                "watching",
+                theme::ACCENT_PLAY,
+                theme::CHIP_GREEN_BG,
+                theme::CHIP_GREEN_FG,
+                10.5,
+            )
+            .on_hover_text("Watching the script file — saving it reloads this recording");
+        }
+        let script_btn = ui
+            .add_enabled(
+                total > 0,
+                egui::Button::new(egui::RichText::new("\u{2197} Text Script").size(11.5))
+                    .min_size(egui::vec2(0.0, 22.0)),
+            )
+            .on_hover_text("Open the recording in your text editor; saving reloads it");
+        if script_btn.clicked() {
+            out.open_text_script = true;
+        }
+    };
+
+    let range_text = (total > 0).then(|| {
+        let zoom = total as f32 / view.span().max(1) as f32;
+        format!(
+            "{} – {}  ({:.2}×)",
+            format_game_time(view.start, timer_anchor),
+            format_game_time(view.end.saturating_sub(1), timer_anchor),
+            zoom
+        )
+    });
+
+    let render_title = |ui: &mut egui::Ui| {
+        ui.label(
+            egui::RichText::new("Inputs")
+                .strong()
+                .size(13.5)
+                .color(theme::TEXT_PRIMARY),
+        );
+        if let Some(ref text) = range_text {
+            ui.label(
+                egui::RichText::new(text)
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::TEXT_SECONDARY),
+            );
+            if !editable {
+                theme::pill(ui, "Locked", theme::BG_WELL, theme::TEXT_SECONDARY, 10.0)
+                    .on_hover_text("Stop playback or recording (F11) to edit inputs");
+            }
+        }
+    };
+
+    if ui.available_width() >= 520.0 {
+        ui.horizontal(|ui| {
+            render_title(ui);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let script_btn = ui
+                    .add_enabled(
+                        total > 0,
+                        egui::Button::new(egui::RichText::new("\u{2197} Text Script").size(11.5))
+                            .min_size(egui::vec2(0.0, 22.0)),
+                    )
+                    .on_hover_text("Open the recording in your text editor; saving reloads it");
+                if script_btn.clicked() {
+                    outcome.open_text_script = true;
+                }
+                if props.watching_script {
+                    theme::pill(
+                        ui,
+                        "\u{25CF} watching",
+                        theme::CHIP_GREEN_BG,
+                        theme::CHIP_GREEN_FG,
+                        10.5,
+                    )
+                    .on_hover_text("Watching the script file — saving it reloads this recording");
+                }
+                if total > 0 {
+                    if ui
+                        .add(egui::Button::new("+").min_size(egui::vec2(24.0, 22.0)))
+                        .on_hover_text("Zoom in (+)")
+                        .clicked()
+                    {
+                        view.zoom_center(0.72, Some(total));
+                    }
+                    if ui
+                        .add(egui::Button::new("\u{2212}").min_size(egui::vec2(24.0, 22.0)))
+                        .on_hover_text("Zoom out (-)")
+                        .clicked()
+                    {
+                        view.zoom_center(1.35, Some(total));
+                    }
+                    if ui
+                        .add(egui::Button::new("Fit").min_size(egui::vec2(30.0, 22.0)))
+                        .on_hover_text("Show the entire recording")
+                        .clicked()
+                    {
+                        view.fit(total);
+                    }
+                }
+            });
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            render_title(ui);
+            render_actions(ui, view, outcome);
+        });
+    }
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     state: &TasSharedState,
@@ -254,386 +420,551 @@ pub fn show(
     view: &mut TimelineView,
     continue_from: &mut u32,
     edit: &mut TimelineEdit,
+    props: &TimelineProps,
 ) -> TimelineOutcome {
     let mut outcome = TimelineOutcome::default();
     let total = state.recorded_count;
-    if total == 0 {
-        ui.colored_label(
-            egui::Color32::from_rgb(150, 150, 150),
-            "No recording data yet. Press REC to populate timeline rows.",
-        );
-        return outcome;
-    }
-    view.clamp(total);
-    let timer_anchor = game_timer_anchor(state, take_level);
-
-    let active_tick = active_timeline_tick(state);
-    if let Some((pos, _)) = active_tick {
-        view.follow(pos as u32, total);
-    }
     let editable = state.mode == TasMode::Off as u32;
-    if !editable {
-        edit.drag = None;
-        edit.field = None;
-    }
+    let frame = if props.compact {
+        theme::compact_card_frame()
+    } else {
+        theme::card_frame()
+    };
 
-    let runs = runs_from_log(&state.input_log, total);
-    if editable && edit.drag.is_none() {
-        edit.work = runs.clone();
-    }
-
-    ui.horizontal(|ui| {
-        if ui
-            .button("Fit")
-            .on_hover_text("Show the whole recording")
-            .clicked()
-        {
-            view.fit(total);
+    frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        if total == 0 {
+            render_toolbar(ui, 0, editable, 0, view, props, &mut outcome);
+            ui.add_space(6.0);
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 108.0),
+                egui::Sense::hover(),
+            );
+            ui.painter().rect(
+                rect,
+                6.0,
+                theme::BG_PANEL,
+                egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+            );
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "No recording loaded · Press New (F9) or restore a take from History",
+                egui::FontId::proportional(12.0),
+                theme::TEXT_MUTED,
+            );
+            return;
         }
-        let zoom = total as f32 / view.span().max(1) as f32;
-        ui.label(format!(
-            "Showing {} to {} of {}  ({:.2}×)",
-            format_game_time(view.start, timer_anchor),
-            format_game_time(view.end.saturating_sub(1), timer_anchor),
-            format_game_time(total, timer_anchor),
-            zoom
-        ));
-        ui.weak("·  scroll zoom · Shift+scroll or middle-drag pan");
-    });
 
-    let avail = ui.available_size();
-    let row_height = 12.0;
-    let num_rows = ALL.len();
-    let header_height = 14.0;
-    let axis_height = 27.0;
-    let total_height = header_height + row_height * num_rows as f32 + axis_height + 6.0;
-    let left_margin = 8.0;
-    let right_padding = 20.0;
-    let width = (avail.x - right_padding - left_margin).max(120.0);
+        view.clamp(total);
+        let timer_anchor = game_timer_anchor(state, take_level);
 
-    let (response, painter) = ui.allocate_painter(
-        egui::vec2(width, total_height),
-        egui::Sense::click_and_drag(),
-    );
-    let rect = response.rect;
-    painter.rect_filled(rect, 2.0, egui::Color32::from_rgb(30, 30, 40));
+        let active_tick = active_timeline_tick(state);
+        if let Some((pos, _)) = active_tick {
+            view.follow(pos as u32, total);
+        }
+        if !editable {
+            edit.drag = None;
+            edit.field = None;
+        }
 
-    let label_width = 20.0;
-    let bar_left = rect.left() + label_width;
-    let bar_width = width - label_width - 4.0;
-    let rows_top = rect.top() + header_height;
-    let rows_bottom = rows_top + row_height * num_rows as f32;
-    let axis_y = rows_bottom + 2.0;
+        let runs = runs_from_log(&state.input_log, total);
+        if editable && edit.drag.is_none() {
+            edit.work = runs.clone();
+        }
 
-    if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
-        if rect.contains(p) && edit.drag.is_none() {
-            let (scroll, shift) = ui.input(|i| (i.raw_scroll_delta, i.modifiers.shift));
-            let pan_px = if scroll.x.abs() > 0.0 {
-                scroll.x
-            } else if shift && scroll.y.abs() > 0.0 {
-                scroll.y
-            } else {
-                0.0
-            };
-            if pan_px.abs() > 0.0 {
-                let dt = (-pan_px / bar_width * view.span().max(1) as f32).round() as i64;
+        render_toolbar(ui, total, editable, timer_anchor, view, props, &mut outcome);
+        ui.add_space(6.0);
+
+        let num_rows = ALL.len();
+        let row_h = lane_height(props.compact);
+        let total_height = RULER_HEIGHT + row_h * num_rows as f32 + 2.0;
+        let width = ui.available_width().max(180.0);
+        let narrow_gutter = props.compact || width < 480.0;
+        let label_width = if narrow_gutter { 34.0 } else { 66.0 };
+
+        let (response, painter) = ui.allocate_painter(
+            egui::vec2(width, total_height),
+            egui::Sense::click_and_drag(),
+        );
+        let rect = response.rect;
+        painter.rect(
+            rect,
+            6.0,
+            theme::BG_PANEL,
+            egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+        );
+
+        let bar_left = rect.left() + label_width;
+        let bar_right = rect.right() - 6.0;
+        let bar_width = (bar_right - bar_left).max(60.0);
+        let rows_top = rect.top() + RULER_HEIGHT;
+        let rows_bottom = rows_top + row_h * num_rows as f32;
+
+        if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
+            if rect.contains(p) && edit.drag.is_none() {
+                let (scroll, shift) = ui.input(|i| (i.raw_scroll_delta, i.modifiers.shift));
+                let pan_px = if scroll.x.abs() > 0.0 {
+                    scroll.x
+                } else if shift && scroll.y.abs() > 0.0 {
+                    scroll.y
+                } else {
+                    0.0
+                };
+                if pan_px.abs() > 0.0 {
+                    let dt = (-pan_px / bar_width * view.span().max(1) as f32).round() as i64;
+                    if dt != 0 {
+                        view.pan(dt, total);
+                    }
+                } else if scroll.y.abs() > 0.0 {
+                    let frac = ((p.x - bar_left) / bar_width).clamp(0.0, 1.0);
+                    let cursor_tick = view.start as f32 + frac * view.span().max(1) as f32;
+                    let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
+                    view.zoom_at(cursor_tick, factor, total);
+                }
+            }
+        }
+        if edit.drag.is_none() {
+            let middle_pan_dx = ui.input(|i| {
+                let started_here = i.pointer.press_origin().is_some_and(|p| rect.contains(p));
+                if i.pointer.button_down(egui::PointerButton::Middle) && started_here {
+                    i.pointer.delta().x
+                } else {
+                    0.0
+                }
+            });
+            if middle_pan_dx.abs() > 0.0 {
+                let dt = (-middle_pan_dx / bar_width * view.span().max(1) as f32).round() as i64;
                 if dt != 0 {
                     view.pan(dt, total);
                 }
-            } else if scroll.y.abs() > 0.0 {
-                let frac = ((p.x - bar_left) / bar_width).clamp(0.0, 1.0);
-                let cursor_tick = view.start as f32 + frac * view.span().max(1) as f32;
-                let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
-                view.zoom_at(cursor_tick, factor, total);
             }
         }
-    }
-    if edit.drag.is_none() {
-        let middle_pan_dx = ui.input(|i| {
-            let started_here = i.pointer.press_origin().is_some_and(|p| rect.contains(p));
-            if i.pointer.button_down(egui::PointerButton::Middle) && started_here {
-                i.pointer.delta().x
-            } else {
-                0.0
-            }
-        });
-        if middle_pan_dx.abs() > 0.0 {
-            let dt = (-middle_pan_dx / bar_width * view.span().max(1) as f32).round() as i64;
-            if dt != 0 {
-                view.pan(dt, total);
-            }
-        }
-    }
 
-    let vs = view.start;
-    let ve = view.end;
-    let span = ve.saturating_sub(vs).max(1);
-    let span_f = span as f32;
-    let to_px = move |t: u32| -> f32 {
-        let p = bar_left + t.saturating_sub(vs) as f32 / span_f * bar_width;
-        p.clamp(bar_left, bar_left + bar_width)
-    };
+        let vs = view.start;
+        let ve = view.end;
+        let span = ve.saturating_sub(vs).max(1);
+        let span_f = span as f32;
+        let to_px = move |t: u32| -> f32 {
+            let p = bar_left + t.saturating_sub(vs) as f32 / span_f * bar_width;
+            p.clamp(bar_left, bar_right)
+        };
 
-    let marker_status = match active_tick {
-        Some((tick, _)) => format!(
-            "{} {} · {}t",
-            state.mode_str(),
-            format_game_time(tick as u32, timer_anchor),
-            tick
-        ),
-        None if editable => "OFF · editable".to_string(),
-        None => "OFF".to_string(),
-    };
-    painter.text(
-        egui::pos2(bar_left, rect.top() + 1.0),
-        egui::Align2::LEFT_TOP,
-        marker_status,
-        egui::FontId::monospace(9.0),
-        mode_color(active_tick.map_or(TasMode::Off, |(_, mode)| mode)),
-    );
-    painter.text(
-        egui::pos2(rect.right() - 4.0, rect.top() + 1.0),
-        egui::Align2::RIGHT_TOP,
-        format!(
-            "{} · {}t  to  {} · {}t",
-            format_game_time(view.start, timer_anchor),
-            view.start,
-            format_game_time(view.end.saturating_sub(1), timer_anchor),
-            view.end.saturating_sub(1)
-        ),
-        egui::FontId::monospace(9.0),
-        egui::Color32::from_rgb(150, 150, 150),
-    );
+        let ruler_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rows_top));
+        painter.rect_filled(
+            ruler_rect,
+            egui::Rounding {
+                nw: 6.0,
+                ne: 6.0,
+                sw: 0.0,
+                se: 0.0,
+            },
+            theme::BG_WELL,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(rect.left(), rows_top),
+                egui::pos2(rect.right(), rows_top),
+            ],
+            egui::Stroke::new(1.0_f32, theme::BORDER),
+        );
+        painter.text(
+            egui::pos2(rect.left() + 8.0, rect.top() + RULER_HEIGHT * 0.5),
+            egui::Align2::LEFT_CENTER,
+            if narrow_gutter { "KEY" } else { "INPUT" },
+            egui::FontId::monospace(9.0),
+            theme::TEXT_MUTED,
+        );
 
-    if let Some((tick, mode)) = active_tick {
-        let tick = tick as u32;
-        if tick >= view.start && tick < view.end {
-            let px = to_px(tick);
-            let color = mode_color(mode);
-            let hi = egui::Rect::from_min_max(
-                egui::pos2((px - 2.0).max(bar_left), rows_top),
-                egui::pos2((px + 2.0).min(bar_left + bar_width), rows_bottom),
+        for row_idx in 0..num_rows {
+            let y = rows_top + row_idx as f32 * row_h;
+            let row_rect = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 1.0, y),
+                egui::pos2(rect.right() - 1.0, y + row_h),
             );
-            painter.rect_filled(hi, 1.0, color.gamma_multiply(0.35));
+            if row_idx % 2 == 1 {
+                painter.rect_filled(row_rect, 0.0, egui::Color32::from_rgb(20, 25, 35));
+            }
+            if row_idx > 0 {
+                painter.line_segment(
+                    [egui::pos2(bar_left, y), egui::pos2(rect.right() - 1.0, y)],
+                    egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgba_unmultiplied(42, 52, 69, 90),
+                    ),
+                );
+            }
+        }
+        painter.line_segment(
+            [
+                egui::pos2(bar_left, rect.top()),
+                egui::pos2(bar_left, rows_bottom),
+            ],
+            egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+        );
+
+        let step = ruler_tick_step(span, bar_width);
+        let first_offset = (vs as i64 - timer_anchor as i64).div_euclid(step as i64) * step as i64;
+        let mut tick_i = timer_anchor as i64 + first_offset;
+        if tick_i < vs as i64 {
+            tick_i += step as i64;
+        }
+        let continue_tick = (*continue_from).min(total.saturating_sub(1));
+        let cont_badge_rect = if continue_tick >= vs && continue_tick < ve {
+            let px = to_px(continue_tick);
+            let badge_w = 34.0;
+            let bx0 = (px - badge_w * 0.5)
+                .clamp(bar_left + 1.0, (bar_right - badge_w).max(bar_left + 1.0));
+            Some(egui::Rect::from_min_max(
+                egui::pos2(bx0, rect.top() + 3.0),
+                egui::pos2(bx0 + badge_w, rows_top - 3.0),
+            ))
+        } else {
+            None
+        };
+
+        let mut last_label_right = bar_left - 8.0;
+        while tick_i < ve as i64 {
+            let t = tick_i as u32;
+            let px = to_px(t);
+            let is_start_line = t == timer_anchor && timer_anchor > 0;
+            let grid_color = if is_start_line {
+                egui::Color32::from_rgba_unmultiplied(240, 180, 76, 70)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(155, 166, 184, 20)
+            };
             painter.line_segment(
                 [egui::pos2(px, rows_top), egui::pos2(px, rows_bottom)],
-                egui::Stroke::new(2.0_f32, color),
+                egui::Stroke::new(1.0_f32, grid_color),
             );
+            painter.line_segment(
+                [egui::pos2(px, rows_top - 4.0), egui::pos2(px, rows_top)],
+                egui::Stroke::new(
+                    1.0_f32,
+                    if is_start_line {
+                        theme::ACCENT_GOLD
+                    } else {
+                        theme::BORDER
+                    },
+                ),
+            );
+            let text = format_game_time(t, timer_anchor);
+            let est_w = text.len() as f32 * 6.2 + 8.0;
+            let lx0 = (px - est_w * 0.5).clamp(
+                bar_left + 2.0,
+                (bar_right - est_w - 4.0).max(bar_left + 2.0),
+            );
+            let lx1 = lx0 + est_w;
+            let collides_cont =
+                cont_badge_rect.is_some_and(|r| lx1 > r.left() - 4.0 && lx0 < r.right() + 4.0);
+            if lx0 >= last_label_right + 6.0 && !collides_cont {
+                painter.text(
+                    egui::pos2(lx0 + est_w * 0.5, rect.top() + RULER_HEIGHT * 0.48),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::monospace(9.5),
+                    if is_start_line {
+                        theme::ACCENT_GOLD
+                    } else {
+                        theme::TEXT_SECONDARY
+                    },
+                );
+                last_label_right = lx1;
+            }
+            tick_i += step as i64;
         }
-    }
 
-    let y_start = rows_top + 2.0;
-    for (row_idx, (_, label, _)) in ALL.iter().enumerate() {
-        let y = y_start + row_idx as f32 * row_height;
-        painter.text(
-            egui::pos2(rect.left() + 4.0, y + row_height * 0.5),
-            egui::Align2::LEFT_CENTER,
-            *label,
-            egui::FontId::monospace(9.0),
-            egui::Color32::from_rgb(180, 180, 180),
-        );
-    }
-
-    let mut block_rects: Vec<egui::Rect> = Vec::new();
-    let mut drag_just_ended = false;
-    if editable {
-        let pxpt = bar_width / span_f;
-        let work_len = edit.work.len();
-        block_rects.reserve(work_len);
-        let mut edited = false;
-        for i in 0..work_len {
-            let ev = edit.work[i];
-            let Some(row_idx) = row_index(ev.bit) else {
-                continue;
+        if continue_tick > 0 && continue_tick < ve {
+            let x0 = if continue_tick <= vs {
+                bar_left
+            } else {
+                to_px(continue_tick)
             };
-            if (ev.end <= view.start || ev.start >= view.end)
-                && !edit.drag.as_ref().is_some_and(|drag| drag.idx == i)
-            {
-                continue;
-            }
-            let color = ROW_COLORS[row_idx].1;
-            let y = y_start + row_idx as f32 * row_height;
-            let x0 = to_px(ev.start);
-            let x1 = to_px(ev.end).max(x0 + 2.0);
-            let block = egui::Rect::from_min_max(
-                egui::pos2(x0, y + 1.0),
-                egui::pos2(x1, y + row_height - 1.0),
+            let post_rect = egui::Rect::from_min_max(
+                egui::pos2(x0, rows_top),
+                egui::pos2(bar_right, rows_bottom),
             );
-            painter.rect_filled(block, 1.0, color);
-            block_rects.push(block);
-            if edit.selected == Some(ev) {
-                painter.rect_stroke(block, 1.0, egui::Stroke::new(1.5_f32, egui::Color32::WHITE));
-            }
-
-            let id = ui.id().with(("blk", ev.bit, i));
-            let hw = 4.0_f32.min(block.width() / 3.0);
-            let lh =
-                egui::Rect::from_min_max(block.min, egui::pos2(block.left() + hw, block.bottom()));
-            let rh =
-                egui::Rect::from_min_max(egui::pos2(block.right() - hw, block.top()), block.max);
-            let body = egui::Rect::from_min_max(
-                egui::pos2(block.left() + hw, block.top()),
-                egui::pos2(block.right() - hw, block.bottom()),
+            painter.rect_filled(
+                post_rect,
+                0.0,
+                egui::Color32::from_rgba_unmultiplied(76, 141, 246, 13),
             );
-            let lr = ui
-                .interact(lh, id.with("l"), egui::Sense::click_and_drag())
-                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-            let rr = ui
-                .interact(rh, id.with("r"), egui::Sense::click_and_drag())
-                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-            let br = ui
-                .interact(body, id.with("b"), egui::Sense::click_and_drag())
-                .on_hover_cursor(egui::CursorIcon::Grab);
-            crate::probe::tag_with(&br, || {
-                format!("timeline.block.{}.{}", ALL[row_idx].1, ev.start)
-            });
+        }
 
-            if lr.clicked() || rr.clicked() || br.clicked() {
-                edit.selected = Some(ev);
-            }
-            let started = [
-                (&lr, DragMode::Start, x0),
-                (&rr, DragMode::End, x1),
-                (&br, DragMode::Move, block.center().x),
-            ]
-            .into_iter()
-            .find(|(r, ..)| r.drag_started_by(egui::PointerButton::Primary));
-            if let Some((_, mode, x)) = started {
-                edit.drag = Some(BlockDrag {
-                    idx: i,
-                    mode,
-                    orig: ev,
-                    pointer_start_x: ui.input(|i| i.pointer.press_origin().map_or(x, |p| p.x)),
+        for (row_idx, (_, label, _)) in ALL.iter().enumerate() {
+            let y = rows_top + row_idx as f32 * row_h;
+            let cy = y + row_h * 0.5;
+            let dot_color = ROW_COLORS[row_idx].1;
+            painter.circle_filled(egui::pos2(rect.left() + 10.0, cy), 3.2, dot_color);
+            let text = if narrow_gutter {
+                *label
+            } else {
+                ROW_NAMES[row_idx]
+            };
+            painter.text(
+                egui::pos2(rect.left() + 18.0, cy),
+                egui::Align2::LEFT_CENTER,
+                text,
+                if narrow_gutter {
+                    egui::FontId::monospace(10.0)
+                } else {
+                    egui::FontId::proportional(11.0)
+                },
+                theme::TEXT_PRIMARY,
+            );
+        }
+
+        let mut block_rects: Vec<egui::Rect> = Vec::new();
+        let mut drag_just_ended = false;
+        if editable {
+            let pxpt = bar_width / span_f;
+            let work_len = edit.work.len();
+            block_rects.reserve(work_len);
+            let mut edited = false;
+            for i in 0..work_len {
+                let ev = edit.work[i];
+                let Some(row_idx) = row_index(ev.bit) else {
+                    continue;
+                };
+                if (ev.end <= view.start || ev.start >= view.end)
+                    && !edit.drag.as_ref().is_some_and(|drag| drag.idx == i)
+                {
+                    continue;
+                }
+                let color = ROW_COLORS[row_idx].1;
+                let y = rows_top + row_idx as f32 * row_h;
+                let x0 = to_px(ev.start);
+                let x1 = to_px(ev.end).max(x0 + 2.5);
+                let block = egui::Rect::from_min_max(
+                    egui::pos2(x0, y + BLOCK_INSET),
+                    egui::pos2(x1, y + row_h - BLOCK_INSET),
+                );
+                painter.rect_filled(block, 2.5, color);
+                block_rects.push(block);
+                if edit.selected == Some(ev) {
+                    painter.rect_stroke(
+                        block,
+                        2.5,
+                        egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
+                    );
+                }
+
+                let id = ui.id().with(("blk", ev.bit, i));
+                let hw = 4.0_f32.min(block.width() / 3.0);
+                let lh = egui::Rect::from_min_max(
+                    block.min,
+                    egui::pos2(block.left() + hw, block.bottom()),
+                );
+                let rh = egui::Rect::from_min_max(
+                    egui::pos2(block.right() - hw, block.top()),
+                    block.max,
+                );
+                let body = egui::Rect::from_min_max(
+                    egui::pos2(block.left() + hw, block.top()),
+                    egui::pos2(block.right() - hw, block.bottom()),
+                );
+                let lr = ui
+                    .interact(lh, id.with("l"), egui::Sense::click_and_drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                let rr = ui
+                    .interact(rh, id.with("r"), egui::Sense::click_and_drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                let br = ui
+                    .interact(body, id.with("b"), egui::Sense::click_and_drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                crate::probe::tag_with(&br, || {
+                    format!("timeline.block.{}.{}", ALL[row_idx].1, ev.start)
                 });
-                edit.selected = Some(ev);
-            }
 
-            if let Some(drag) = &edit.drag {
-                if drag.idx == i {
-                    if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                        let e = dragged_event(drag, pointer.x, pxpt, total);
-                        if e != edit.work[i] {
-                            edit.work[i] = e;
-                            edit.selected = Some(e);
+                if lr.clicked() || rr.clicked() || br.clicked() {
+                    edit.selected = Some(ev);
+                }
+                let started = [
+                    (&lr, DragMode::Start, x0),
+                    (&rr, DragMode::End, x1),
+                    (&br, DragMode::Move, block.center().x),
+                ]
+                .into_iter()
+                .find(|(r, ..)| r.drag_started_by(egui::PointerButton::Primary));
+                if let Some((_, mode, x)) = started {
+                    edit.drag = Some(BlockDrag {
+                        idx: i,
+                        mode,
+                        orig: ev,
+                        pointer_start_x: ui.input(|i| i.pointer.press_origin().map_or(x, |p| p.x)),
+                    });
+                    edit.selected = Some(ev);
+                }
+
+                if let Some(drag) = &edit.drag {
+                    if drag.idx == i {
+                        if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                            let e = dragged_event(drag, pointer.x, pxpt, total);
+                            if e != edit.work[i] {
+                                edit.work[i] = e;
+                                edit.selected = Some(e);
+                            }
                         }
-                    }
-                    if lr.drag_stopped_by(egui::PointerButton::Primary)
-                        || rr.drag_stopped_by(egui::PointerButton::Primary)
-                        || br.drag_stopped_by(egui::PointerButton::Primary)
-                    {
-                        drag_just_ended = true;
-                        let final_ev = edit.work[i];
-                        let orig_ev = drag.orig;
-                        let drag_mode = drag.mode;
-                        edit.drag = None;
-                        if final_ev != orig_ev {
-                            outcome.action_label =
-                                Some(edit_action_label(drag_mode, orig_ev, final_ev));
-                            outcome.commit_undo = true;
-                            edited = true;
+                        if lr.drag_stopped_by(egui::PointerButton::Primary)
+                            || rr.drag_stopped_by(egui::PointerButton::Primary)
+                            || br.drag_stopped_by(egui::PointerButton::Primary)
+                        {
+                            drag_just_ended = true;
+                            let final_ev = edit.work[i];
+                            let orig_ev = drag.orig;
+                            let drag_mode = drag.mode;
+                            edit.drag = None;
+                            if final_ev != orig_ev {
+                                outcome.action_label =
+                                    Some(edit_action_label(drag_mode, orig_ev, final_ev));
+                                outcome.commit_undo = true;
+                                edited = true;
+                            }
                         }
                     }
                 }
             }
-        }
-        if edited {
-            outcome.events = Some(edit.work.clone());
-        }
-    } else {
-        for (row_idx, &(bit, color)) in ROW_COLORS.iter().enumerate() {
-            let y = y_start + row_idx as f32 * row_height;
-            let lane = egui::Rect::from_min_size(
-                egui::pos2(bar_left, y + 1.0),
-                egui::vec2(bar_width, row_height - 2.0),
-            );
-            paint_runs(&painter, &runs, bit, color, lane, view.start, view.end);
-        }
-    }
-
-    painter.line_segment(
-        [
-            egui::pos2(bar_left, axis_y),
-            egui::pos2(bar_left + bar_width, axis_y),
-        ],
-        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 70, 85)),
-    );
-    let end_tick = view.end.saturating_sub(1);
-    let mid_tick = view.start + (end_tick.saturating_sub(view.start) / 2);
-    let mut axis_ticks = vec![view.start, mid_tick, end_tick];
-    axis_ticks.dedup();
-    for tick in axis_ticks {
-        let px = to_px(tick);
-        painter.line_segment(
-            [egui::pos2(px, axis_y), egui::pos2(px, axis_y + 4.0)],
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(90, 90, 105)),
-        );
-        let align = if tick == view.start {
-            egui::Align2::LEFT_TOP
-        } else if tick == end_tick {
-            egui::Align2::RIGHT_TOP
+            if edited {
+                outcome.events = Some(edit.work.clone());
+            }
         } else {
-            egui::Align2::CENTER_TOP
-        };
-        painter.text(
-            egui::pos2(px, axis_y + 5.0),
-            align,
-            format_game_time(tick, timer_anchor),
-            egui::FontId::monospace(9.0),
-            egui::Color32::from_rgb(165, 165, 180),
-        );
-        painter.text(
-            egui::pos2(px, axis_y + 15.0),
-            align,
-            format!("{}t", tick),
-            egui::FontId::monospace(8.0),
-            egui::Color32::from_rgb(105, 105, 120),
-        );
-    }
+            for (row_idx, &(bit, color)) in ROW_COLORS.iter().enumerate() {
+                let y = rows_top + row_idx as f32 * row_h;
+                let lane = egui::Rect::from_min_size(
+                    egui::pos2(bar_left, y + BLOCK_INSET),
+                    egui::vec2(bar_width, row_h - 2.0 * BLOCK_INSET),
+                );
+                paint_runs(&painter, &runs, bit, color, lane, view.start, view.end);
+            }
+        }
 
-    let lanes = egui::Rect::from_min_max(
-        egui::pos2(bar_left, rows_top),
-        egui::pos2(bar_left + bar_width, rows_bottom),
-    );
-    let block_gesture = edit.drag.is_some() || drag_just_ended || outcome.commit_undo;
-    if !block_gesture
-        && (response.clicked() || (response.dragged_by(egui::PointerButton::Primary) && !editable))
-    {
-        if let Some(pos) = response.interact_pointer_pos() {
-            if open_lane_space(pos, lanes, &block_rects) {
-                if let Some(tick) = lane_tick(pos, lanes, view.start, span_f) {
-                    let frame = tick.min(total.saturating_sub(1));
-                    if frame != *continue_from {
-                        *continue_from = frame;
-                        outcome.continue_changed = true;
+        let lanes = egui::Rect::from_min_max(
+            egui::pos2(bar_left, rows_top),
+            egui::pos2(bar_right, rows_bottom),
+        );
+        let block_gesture = edit.drag.is_some() || drag_just_ended || outcome.commit_undo;
+        if !block_gesture
+            && (response.clicked()
+                || (response.dragged_by(egui::PointerButton::Primary) && !editable))
+        {
+            if let Some(pos) = response.interact_pointer_pos() {
+                if open_lane_space(pos, lanes, &block_rects) {
+                    if let Some(tick) = lane_tick(pos, lanes, view.start, span_f) {
+                        let frame = tick.min(total.saturating_sub(1));
+                        if frame != *continue_from {
+                            *continue_from = frame;
+                            outcome.continue_changed = true;
+                        }
                     }
                 }
             }
         }
-    }
-    let continue_tick = (*continue_from).min(total.saturating_sub(1));
-    if continue_tick >= view.start && continue_tick < view.end {
-        let px = to_px(continue_tick);
-        let cc = egui::Color32::from_rgb(120, 200, 255);
-        painter.line_segment(
-            [egui::pos2(px, rows_top), egui::pos2(px, rows_bottom)],
-            egui::Stroke::new(1.5_f32, cc),
-        );
-        painter.text(
-            egui::pos2(px + 3.0, rows_top + 1.0),
-            egui::Align2::LEFT_TOP,
-            "CONT",
-            egui::FontId::monospace(8.0),
-            cc,
-        );
-    }
 
-    brush(ui, &runs, view, total, width, bar_left - rect.left());
+        if let Some((tick, mode)) = active_tick {
+            let tick = tick as u32;
+            if tick >= view.start && tick < view.end {
+                let px = to_px(tick);
+                let color = theme::mode_color(mode, props.catchup_active);
+                let hi = egui::Rect::from_min_max(
+                    egui::pos2((px - 2.5).max(bar_left), rows_top),
+                    egui::pos2((px + 2.5).min(bar_right), rows_bottom),
+                );
+                painter.rect_filled(hi, 1.0, color.gamma_multiply(0.28));
+                painter.line_segment(
+                    [egui::pos2(px, rows_top), egui::pos2(px, rows_bottom)],
+                    egui::Stroke::new(2.0_f32, color),
+                );
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        egui::pos2(px - 5.0, rows_top - 7.0),
+                        egui::pos2(px + 5.0, rows_top - 7.0),
+                        egui::pos2(px, rows_top),
+                    ],
+                    color,
+                    egui::Stroke::NONE,
+                ));
+            }
+        }
 
-    if editable {
-        edit_controls(ui, edit, total, timer_anchor, &mut outcome);
-    } else {
-        ui.weak("Stop playback/record (mode OFF) to edit inputs.");
-    }
+        if let Some(badge) = cont_badge_rect {
+            let px = to_px(continue_tick);
+            painter.line_segment(
+                [egui::pos2(px, rows_top), egui::pos2(px, rows_bottom)],
+                egui::Stroke::new(1.5_f32, theme::ACCENT_CONT),
+            );
+            painter.rect_filled(badge, 3.0, theme::ACCENT_CONT);
+            painter.text(
+                badge.center(),
+                egui::Align2::CENTER_CENTER,
+                "CONT",
+                egui::FontId::monospace(8.5),
+                theme::TEXT_ON_ACCENT,
+            );
+        }
+
+        if let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos()) {
+            if lanes.contains(hover_pos) {
+                if let Some(hover_tick) = lane_tick(hover_pos, lanes, view.start, span_f) {
+                    let hx = hover_pos.x.clamp(bar_left, bar_right);
+                    painter.line_segment(
+                        [egui::pos2(hx, rows_top), egui::pos2(hx, rows_bottom)],
+                        egui::Stroke::new(
+                            1.0_f32,
+                            egui::Color32::from_rgba_unmultiplied(232, 237, 245, 50),
+                        ),
+                    );
+                    let tip = format!(
+                        "{} · {}t",
+                        format_game_time(hover_tick, timer_anchor),
+                        hover_tick
+                    );
+                    let tip_w = tip.len() as f32 * 5.8 + 10.0;
+                    let tx0 = (hx - tip_w * 0.5)
+                        .clamp(bar_left + 2.0, (bar_right - tip_w).max(bar_left + 2.0));
+                    let tip_rect = egui::Rect::from_min_max(
+                        egui::pos2(tx0, rect.top() + 2.0),
+                        egui::pos2(tx0 + tip_w, rows_top - 2.0),
+                    );
+                    painter.rect(
+                        tip_rect,
+                        3.0,
+                        theme::BG_CARD,
+                        egui::Stroke::new(1.0_f32, theme::BORDER),
+                    );
+                    painter.text(
+                        tip_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        tip,
+                        egui::FontId::monospace(9.5),
+                        theme::TEXT_PRIMARY,
+                    );
+                }
+            }
+        }
+
+        brush(
+            ui,
+            &runs,
+            view,
+            total,
+            width,
+            label_width,
+            narrow_gutter,
+            continue_tick,
+            active_tick.map(|(t, m)| (t as u32, theme::mode_color(m, props.catchup_active))),
+        );
+
+        ui.add_space(6.0);
+        if editable {
+            edit_controls(ui, edit, total, timer_anchor, &mut outcome);
+        } else {
+            ui.label(
+                egui::RichText::new("Stop playback or recording (F11) to edit inputs.")
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
+            );
+        }
+    });
 
     outcome
 }
@@ -660,7 +991,13 @@ fn edit_controls(
     outcome: &mut TimelineOutcome,
 ) {
     let Some(sel) = edit.selected else {
-        ui.weak("Click an input block to edit · drag edges to resize, middle to move.");
+        ui.label(
+            egui::RichText::new(
+                "Click a block to edit · click open lane space to set CONT · scroll to zoom · middle-drag or Shift+scroll to pan",
+            )
+            .size(11.0)
+            .color(theme::TEXT_MUTED),
+        );
         return;
     };
     let Some(idx) = edit.work.iter().position(|e| *e == sel) else {
@@ -699,30 +1036,49 @@ fn edit_controls(
         .saturating_sub(MIN_LEN)
         .min(total.saturating_sub(MIN_LEN));
     let end_min = ev.start.saturating_add(MIN_LEN).min(total);
-    ui.horizontal(|ui| {
-        ui.colored_label(
-            ROW_COLORS[row].1,
-            format!("{} · press {}", ALL[row].1, ALL[row].2.to_ascii_lowercase()),
-        );
-        ui.label("Start");
-        field(ui, &mut ev.start, 0..=start_max, "timeline.start");
-        ui.weak("t");
-        ui.monospace(format_game_time(ev.start, timer_anchor));
-        ui.label("End");
-        field(ui, &mut ev.end, end_min..=total, "timeline.end");
-        ui.weak("t");
-        ui.monospace(format_game_time(ev.end, timer_anchor));
-        let length = ev.end.saturating_sub(ev.start);
-        ui.weak(format!(
-            "Length {}t · {}",
-            length,
-            format_recording_duration(length)
-        ));
-        let delete_button = ui.button("Delete");
-        crate::probe::tag(&delete_button, "timeline.delete");
-        if delete_button.clicked() {
-            delete = true;
-        }
+
+    theme::well_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+            ui.colored_label(
+                ROW_COLORS[row].1,
+                egui::RichText::new(format!("{} ({})", ROW_NAMES[row], ALL[row].1)).strong(),
+            );
+            ui.label(egui::RichText::new("Start").color(theme::TEXT_SECONDARY));
+            field(ui, &mut ev.start, 0..=start_max, "timeline.start");
+            ui.label(
+                egui::RichText::new(format!("t  {}", format_game_time(ev.start, timer_anchor)))
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::TEXT_SECONDARY),
+            );
+            ui.label(egui::RichText::new("End").color(theme::TEXT_SECONDARY));
+            field(ui, &mut ev.end, end_min..=total, "timeline.end");
+            ui.label(
+                egui::RichText::new(format!("t  {}", format_game_time(ev.end, timer_anchor)))
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::TEXT_SECONDARY),
+            );
+            let length = ev.end.saturating_sub(ev.start);
+            theme::pill(
+                ui,
+                format!("{}t · {}", length, format_recording_duration(length)),
+                theme::BG_PANEL,
+                theme::TEXT_SECONDARY,
+                10.5,
+            );
+            let delete_button = ui.add(
+                egui::Button::new(egui::RichText::new("Delete").color(theme::CHIP_RED_FG))
+                    .fill(theme::CHIP_RED_BG)
+                    .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT_ERR)),
+            );
+            crate::probe::tag(&delete_button, "timeline.delete");
+            if delete_button.clicked() {
+                delete = true;
+            }
+        });
     });
 
     if edit.drag.is_none() && !ui.ctx().wants_keyboard_input() {
@@ -773,6 +1129,7 @@ fn edit_controls(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn brush(
     ui: &mut egui::Ui,
     runs: &[InputEvent],
@@ -780,27 +1137,43 @@ fn brush(
     total: u32,
     width: f32,
     inset: f32,
+    narrow_gutter: bool,
+    continue_tick: u32,
+    playhead: Option<(u32, egui::Color32)>,
 ) {
-    ui.add_space(4.0);
-    let (area, _) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::hover());
+    ui.add_space(5.0);
+    let (area, _) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::hover());
+    ui.painter().text(
+        egui::pos2(area.left() + 8.0, area.center().y),
+        egui::Align2::LEFT_CENTER,
+        if narrow_gutter { "All" } else { "Overview" },
+        egui::FontId::proportional(10.0),
+        theme::TEXT_MUTED,
+    );
+
     let brush_rect = egui::Rect::from_min_size(
         egui::pos2(area.left() + inset, area.top()),
-        egui::vec2(width - inset - 4.0, 26.0),
+        egui::vec2((width - inset - 4.0).max(60.0), 28.0),
     );
     let painter = ui.painter_at(brush_rect);
-    painter.rect_filled(brush_rect, 3.0, egui::Color32::from_rgb(18, 18, 26));
+    painter.rect(
+        brush_rect,
+        5.0,
+        theme::BG_WINDOW,
+        egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+    );
 
     for (i, &(bit, color)) in ROW_COLORS.iter().enumerate() {
-        let y = brush_rect.top() + 3.0 + i as f32 * 3.2;
+        let y = brush_rect.top() + 3.5 + i as f32 * 3.5;
         let lane = egui::Rect::from_min_size(
             egui::pos2(brush_rect.left() + 3.0, y),
-            egui::vec2(brush_rect.width() - 6.0, 2.4),
+            egui::vec2((brush_rect.width() - 6.0).max(1.0), 2.5),
         );
         paint_runs(
             &painter,
             runs,
             bit,
-            color.gamma_multiply(0.85),
+            color.gamma_multiply(0.82),
             lane,
             0,
             total,
@@ -808,9 +1181,31 @@ fn brush(
     }
 
     let inner_left = brush_rect.left() + 3.0;
-    let inner_w = brush_rect.width() - 6.0;
+    let inner_w = (brush_rect.width() - 6.0).max(1.0);
     let inner_right = inner_left + inner_w;
     let ppt = inner_w / total as f32;
+
+    if continue_tick < total {
+        let cx = inner_left + continue_tick as f32 * ppt;
+        painter.line_segment(
+            [
+                egui::pos2(cx, brush_rect.top() + 2.0),
+                egui::pos2(cx, brush_rect.bottom() - 2.0),
+            ],
+            egui::Stroke::new(1.5_f32, theme::ACCENT_CONT),
+        );
+    }
+    if let Some((pt, color)) = playhead {
+        let px = inner_left + pt.min(total) as f32 * ppt;
+        painter.line_segment(
+            [
+                egui::pos2(px, brush_rect.top() + 2.0),
+                egui::pos2(px, brush_rect.bottom() - 2.0),
+            ],
+            egui::Stroke::new(1.5_f32, color),
+        );
+    }
+
     let wx0 = inner_left + view.start as f32 * ppt;
     let wx1 = inner_left + view.end as f32 * ppt;
     let min_thumb = 18.0_f32.min(inner_w);
@@ -828,16 +1223,16 @@ fn brush(
     let win_rect = egui::Rect::from_min_max(egui::pos2(vx0, top), egui::pos2(vx1, bot));
     painter.rect(
         win_rect,
-        2.0,
-        ACCENT.gamma_multiply(0.18),
-        egui::Stroke::new(1.0_f32, ACCENT),
+        3.0,
+        theme::ACCENT_GOLD.gamma_multiply(0.14),
+        egui::Stroke::new(1.0_f32, theme::ACCENT_GOLD),
     );
 
-    let hw = 8.0_f32.min(((vx1 - vx0) / 3.0).max(2.0));
+    let hw = 7.0_f32.min(((vx1 - vx0) / 3.0).max(2.0));
     let lh = egui::Rect::from_min_max(egui::pos2(vx0 - 1.0, top), egui::pos2(vx0 + hw, bot));
     let rh = egui::Rect::from_min_max(egui::pos2(vx1 - hw, top), egui::pos2(vx1 + 1.0, bot));
-    painter.rect_filled(lh, 2.0, ACCENT);
-    painter.rect_filled(rh, 2.0, ACCENT);
+    painter.rect_filled(lh, 2.0, theme::ACCENT_GOLD);
+    painter.rect_filled(rh, 2.0, theme::ACCENT_GOLD);
 
     let id = ui.id().with("timeline_brush");
     let body = egui::Rect::from_min_max(egui::pos2(vx0 + hw, top), egui::pos2(vx1 - hw, bot));
@@ -890,9 +1285,9 @@ fn paint_runs(
             painter.rect_filled(
                 egui::Rect::from_min_size(
                     egui::pos2(sx, lane.top()),
-                    egui::vec2((x(end) - sx).max(1.0), lane.height()),
+                    egui::vec2((x(end) - sx).max(1.5), lane.height()),
                 ),
-                1.0,
+                1.5,
                 color,
             );
         }
@@ -930,6 +1325,7 @@ fn active_timeline_tick(state: &TasSharedState) -> Option<(usize, TasMode)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tas_shared::{zeroed_boxed, TasMode};
 
     #[test]
     fn a_typed_start_applies_once_on_enter() {
@@ -1001,7 +1397,6 @@ mod tests {
         assert_eq!(brush_end(10, 100, 1000), 160);
         assert_eq!(brush_end(2000, 100, 1000), 1000);
     }
-    use tas_shared::{zeroed_boxed, TasMode};
 
     #[test]
     fn edit_labels_use_readable_text() {
@@ -1088,7 +1483,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        result = show(ui, state, None, view, from, edit);
+                        result = show(ui, state, None, view, from, edit, &TimelineProps::default());
                     });
                 },
             );
@@ -1098,12 +1493,13 @@ mod tests {
         fn left_block(&mut self) -> egui::Rect {
             self.frame(vec![]);
             let (_, output) = self.frame(vec![]);
+            let want_h = ROW_HEIGHT - 2.0 * BLOCK_INSET;
             output
                 .shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
                     egui::epaint::Shape::Rect(r)
-                        if r.fill == ROW_COLORS[0].1 && (r.rect.height() - 10.0).abs() < 0.1 =>
+                        if r.fill == ROW_COLORS[0].1 && (r.rect.height() - want_h).abs() < 0.1 =>
                     {
                         Some(r.rect)
                     }
@@ -1224,7 +1620,7 @@ mod tests {
             h.from
         );
         h.frame(vec![]);
-        let right_lane = egui::pos2(block.center().x, block.center().y + 12.0);
+        let right_lane = egui::pos2(block.center().x, block.center().y + ROW_HEIGHT);
         let (changed, at) = h.click(right_lane);
         assert!(
             changed && at > 20 && at < 60,

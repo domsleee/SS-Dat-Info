@@ -541,7 +541,7 @@ impl TasApp {
 
 impl eframe::App for TasApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.094, 0.094, 0.094, 1.0]
+        crate::theme::CLEAR_COLOR
     }
 
     fn on_exit(&mut self) {

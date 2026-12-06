@@ -19,6 +19,7 @@ mod settings;
 mod shortcuts;
 mod start_line;
 mod take_buffer;
+mod theme;
 mod transport_runtime;
 mod ui_log;
 mod view;
@@ -44,58 +45,21 @@ fn main() -> eframe::Result {
     }
 
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 680.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1180.0, 700.0])
+            .with_min_inner_size([720.0, 460.0]),
         ..Default::default()
     };
     eframe::run_native(
         "SSB Interface",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            theme::apply_visuals(&cc.egui_ctx);
             if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(cc) {
                 if let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() {
                     win32::set_dark_title_bar(h.hwnd.get() as *mut std::ffi::c_void);
                 }
             }
-
-            let mut visuals = egui::Visuals::dark();
-            let dark_bg = egui::Color32::from_gray(24);
-            let widget_bg = egui::Color32::from_gray(35);
-            let widget_hover = egui::Color32::from_gray(45);
-            let widget_active = egui::Color32::from_gray(40);
-            let subtle_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_gray(50));
-
-            visuals.panel_fill = dark_bg;
-            visuals.window_fill = dark_bg;
-            visuals.extreme_bg_color = egui::Color32::from_gray(10);
-            visuals.faint_bg_color = egui::Color32::from_gray(30);
-            visuals.code_bg_color = egui::Color32::from_gray(30);
-
-            visuals.widgets.noninteractive.bg_fill = dark_bg;
-            visuals.widgets.noninteractive.weak_bg_fill = dark_bg;
-            visuals.widgets.noninteractive.bg_stroke =
-                egui::Stroke::new(1.0_f32, egui::Color32::from_gray(40));
-
-            visuals.widgets.inactive.bg_fill = widget_bg;
-            visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_gray(30);
-            visuals.widgets.inactive.bg_stroke = subtle_stroke;
-
-            visuals.widgets.hovered.bg_fill = widget_hover;
-            visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_gray(38);
-            visuals.widgets.hovered.bg_stroke =
-                egui::Stroke::new(1.0_f32, egui::Color32::from_gray(70));
-
-            visuals.widgets.active.bg_fill = widget_active;
-            visuals.widgets.active.weak_bg_fill = egui::Color32::from_gray(35);
-            visuals.widgets.active.bg_stroke =
-                egui::Stroke::new(1.0_f32, egui::Color32::from_gray(80));
-
-            visuals.widgets.open.bg_fill = egui::Color32::from_gray(30);
-            visuals.widgets.open.weak_bg_fill = egui::Color32::from_gray(28);
-
-            visuals.window_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_gray(40));
-
-            cc.egui_ctx.set_visuals_of(egui::Theme::Dark, visuals);
             Ok(Box::new(TasApp::new()))
         }),
     )

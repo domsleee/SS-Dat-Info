@@ -3,6 +3,7 @@ use eframe::egui;
 
 use crate::panels::timeline::format_game_time;
 use crate::recording::{HistoryEntry, HistoryEntryKind, RecordingHistory};
+use crate::theme;
 
 pub enum HistoryAction {
     Restore(usize),
@@ -11,8 +12,12 @@ pub enum HistoryAction {
     Rename(u64, String),
 }
 
-pub fn visible_count(history: &RecordingHistory) -> usize {
-    if history.level_is_resolving() {
+pub fn rows_hidden(history: &RecordingHistory, in_menu: bool, game_in_game: bool) -> bool {
+    history.level_is_resolving() || (in_menu && !game_in_game && history.live_level().is_none())
+}
+
+pub fn visible_count(history: &RecordingHistory, in_menu: bool, game_in_game: bool) -> usize {
+    if rows_hidden(history, in_menu, game_in_game) {
         return 0;
     }
     let level_filter = history.live_level();
@@ -35,21 +40,11 @@ pub fn show(
     let mut actions = Vec::new();
     ui.style_mut().interaction.selectable_labels = false;
 
-    if history.is_empty() {
-        ui.colored_label(
-            egui::Color32::from_rgb(140, 140, 140),
-            "No history yet. Record, continue, save, or load to create entries.",
-        );
-        return actions;
-    }
-
-    let current = history.current_index();
-    let today = Local::now().date_naive();
-    let yesterday = today.pred_opt();
-
     let level_filter = history.live_level().map(str::to_owned);
     let resolving = history.level_is_resolving();
-    let level_label: Option<(String, &str)> = if resolving {
+    let hidden = rows_hidden(history, in_menu, game_in_game);
+
+    let level_label: Option<(String, &str)> = if hidden {
         Some(if in_menu {
             if game_in_game {
                 (
@@ -83,14 +78,14 @@ pub fn show(
         let pause_suffix = if in_menu { " · paused" } else { "" };
         Some(if any_untagged {
             (
-                format!("Level: {}{} · untagged shown", code, pause_suffix),
+                format!("Track: {}{} · +untagged", code, pause_suffix),
                 "History is per-level: entries made on this track, plus ones \
                  marked \"untagged\", which belong to no known track and so \
                  appear everywhere. Switches with the game.",
             )
         } else {
             (
-                format!("Level: {}{}", code, pause_suffix),
+                format!("Track: {}{}", code, pause_suffix),
                 "History is per-level: only entries made on this track are listed. \
                  Switches with the game.",
             )
@@ -98,14 +93,53 @@ pub fn show(
     } else {
         None
     };
+
     if let Some((text, hover)) = level_label {
         ui.label(
             egui::RichText::new(text)
-                .size(10.0)
-                .color(egui::Color32::from_gray(120)),
+                .size(10.5)
+                .color(theme::TEXT_MUTED),
         )
         .on_hover_text(hover);
+        ui.add_space(4.0);
     }
+
+    if hidden {
+        let msg = if in_menu && !game_in_game {
+            "In Menu\n\nEnter a track to browse and restore takes for that level."
+        } else if in_menu {
+            "Menu / Paused\n\nResume the level to browse and restore takes."
+        } else {
+            "Identifying track…"
+        };
+        theme::well_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                egui::RichText::new(msg)
+                    .size(11.5)
+                    .color(theme::TEXT_SECONDARY),
+            );
+        });
+        return actions;
+    }
+
+    if history.is_empty() {
+        theme::well_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                egui::RichText::new(
+                    "No history yet.\nRecord, continue, save, or load to create entries.",
+                )
+                .size(11.5)
+                .color(theme::TEXT_SECONDARY),
+            );
+        });
+        return actions;
+    }
+
+    let current = history.current_index();
+    let today = Local::now().date_naive();
+    let yesterday = today.pred_opt();
 
     let rename_key = egui::Id::new("history_rename_state");
     let mut edit: Option<(u64, String)> = ui.data_mut(|d| d.get_temp(rename_key));
@@ -117,6 +151,7 @@ pub fn show(
         .auto_shrink([false, false])
         .drag_to_scroll(false)
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
             let entries = history.entries();
             let mut visible: Vec<(usize, &HistoryEntry)> = entries
                 .iter()
@@ -132,10 +167,14 @@ pub fn show(
                 })
                 .collect();
             if visible.is_empty() && !resolving {
-                ui.colored_label(
-                    egui::Color32::from_rgb(140, 140, 140),
-                    "No history for this track yet.",
-                );
+                theme::well_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new("No history for this track yet.")
+                            .size(11.5)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                });
             }
             let newest = visible.iter().map(|(_, e)| e.entry_id).max();
             let seen_key = ui.id().with("newest_history_entry");
@@ -235,7 +274,8 @@ fn render_day_header(
     let label = ui.label(
         egui::RichText::new(label)
             .size(10.0)
-            .color(egui::Color32::from_gray(120)),
+            .strong()
+            .color(theme::TEXT_MUTED),
     );
     ui.add_space(2.0);
     egui::Rect::from_min_max(top, label.rect.max)
@@ -257,285 +297,308 @@ fn render_row(
 
     let unavailable = !restorable && entry.kind != HistoryEntryKind::SaveMarker;
     let row_color = if unavailable {
-        egui::Color32::from_gray(110)
+        theme::TEXT_MUTED
     } else if parts.is_marker {
         match entry.kind {
-            HistoryEntryKind::SaveMarker => egui::Color32::from_rgb(120, 170, 220),
-            _ => egui::Color32::from_gray(150),
+            HistoryEntryKind::SaveMarker => theme::CHIP_BLUE_FG,
+            _ => theme::TEXT_SECONDARY,
         }
     } else {
-        ui.visuals().text_color()
+        theme::TEXT_PRIMARY
     };
 
-    let mut frame = egui::Frame::none().inner_margin(egui::Margin::symmetric(2.0, 1.0));
+    let mut frame = egui::Frame::none()
+        .rounding(egui::Rounding::same(5.0))
+        .inner_margin(egui::Margin::symmetric(5.0, 3.0));
     if is_current {
-        frame = frame.fill(egui::Color32::from_rgba_unmultiplied(192, 132, 252, 38));
+        frame = frame
+            .fill(egui::Color32::from_rgba_unmultiplied(76, 141, 246, 36))
+            .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT_CONT));
     } else if entry.pinned {
-        frame = frame.fill(egui::Color32::from_rgba_unmultiplied(232, 184, 75, 12));
+        frame = frame
+            .fill(theme::BG_CARD)
+            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE));
+    } else {
+        frame = frame.fill(egui::Color32::TRANSPARENT);
     }
 
-    frame
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+    let frame_resp = frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
 
-                let (glyph, base_color) = if entry.pinned {
-                    ("★", egui::Color32::from_rgb(232, 184, 75))
-                } else {
-                    ("☆", egui::Color32::from_gray(125))
-                };
-                let star = ui.add_sized(
-                    egui::vec2(22.0, 20.0),
-                    egui::Label::new(egui::RichText::new(glyph).size(16.0).color(base_color))
-                        .sense(egui::Sense::click()),
+            let (glyph, base_color) = if entry.pinned {
+                ("★", theme::ACCENT_GOLD)
+            } else {
+                ("☆", theme::TEXT_MUTED)
+            };
+            let star = ui.add_sized(
+                egui::vec2(20.0, 20.0),
+                egui::Label::new(egui::RichText::new(glyph).size(15.0).color(base_color))
+                    .sense(egui::Sense::click()),
+            );
+            let over = star.contains_pointer();
+            let down = star.is_pointer_button_down_on();
+            if over || down {
+                ui.painter().rect_filled(
+                    star.rect,
+                    3.0,
+                    egui::Color32::from_rgba_unmultiplied(
+                        255,
+                        255,
+                        255,
+                        if down { 36 } else { 18 },
+                    ),
                 );
-                let over = star.contains_pointer();
-                let down = star.is_pointer_button_down_on();
-                if over || down {
-                    ui.painter().rect_filled(
-                        star.rect,
-                        3.0,
-                        egui::Color32::from_rgba_unmultiplied(
-                            255,
-                            255,
-                            255,
-                            if down { 40 } else { 22 },
-                        ),
-                    );
-                    let hc = if entry.pinned {
-                        egui::Color32::from_rgb(255, 210, 100)
-                    } else {
-                        egui::Color32::from_gray(215)
-                    };
-                    ui.painter().text(
-                        star.rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        glyph,
-                        egui::FontId::proportional(if down { 15.0 } else { 16.0 }),
-                        hc,
-                    );
-                }
-                let star = star
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(if entry.pinned {
-                        "Unpin"
-                    } else {
-                        "Pin (keep forever)"
-                    });
-                if star.clicked() {
-                    actions.push(HistoryAction::SetPin(entry.entry_id, !entry.pinned));
-                }
+                let hc = if entry.pinned {
+                    egui::Color32::from_rgb(255, 214, 112)
+                } else {
+                    theme::TEXT_PRIMARY
+                };
+                ui.painter().text(
+                    star.rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    egui::FontId::proportional(if down { 14.0 } else { 15.0 }),
+                    hc,
+                );
+            }
+            let star = star
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if entry.pinned {
+                    "Unpin"
+                } else {
+                    "Pin (keep forever)"
+                });
+            if star.clicked() {
+                actions.push(HistoryAction::SetPin(entry.entry_id, !entry.pinned));
+            }
 
-                let editing = edit.as_ref().is_some_and(|(id, _)| *id == entry.entry_id);
-                let body = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !editing {
-                        ui.label(
-                            egui::RichText::new(&time_str)
-                                .size(11.0)
-                                .color(egui::Color32::from_gray(120))
-                                .monospace(),
-                        );
-                        let physics = entry.physics.as_deref().zip(live_physics);
-                        let physics =
-                            physics
-                                .filter(|(stamp, live)| stamp != live)
-                                .map(|(stamp, live)| {
-                                    format!(
-                                        "Recorded under {}; the game is running {}. Different x87 \
+            let editing = edit.as_ref().is_some_and(|(id, _)| *id == entry.entry_id);
+            let body = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !editing {
+                    ui.label(
+                        egui::RichText::new(&time_str)
+                            .size(10.5)
+                            .color(theme::TEXT_MUTED)
+                            .monospace(),
+                    );
+                    let physics = entry.physics.as_deref().zip(live_physics);
+                    let physics =
+                        physics
+                            .filter(|(stamp, live)| stamp != live)
+                            .map(|(stamp, live)| {
+                                format!(
+                                    "Recorded under {}; the game is running {}. Different x87 \
                                  precision, so this take will not replay bit-exact.",
-                                        stamp, live
-                                    )
-                                });
-                        let rider = entry.rider.as_deref().zip(live_rider);
-                        let rider =
-                            rider
-                                .filter(|(stamp, live)| stamp != live)
-                                .map(|(stamp, live)| {
-                                    format!(
-                                    "Recorded as {}; the rider is {}. A different character or \
-                                 stance has different physics, so this take will not line up.",
                                     stamp, live
                                 )
-                                });
-                        for hover in [physics, rider].into_iter().flatten() {
-                            ui.label(
-                                egui::RichText::new("\u{26A0}")
-                                    .size(11.0)
-                                    .color(egui::Color32::from_rgb(255, 140, 60)),
-                            )
-                            .on_hover_text(hover);
-                        }
-                        if entry.level.is_none() {
-                            ui.label(
-                                egui::RichText::new("untagged")
-                                    .size(9.0)
-                                    .color(egui::Color32::from_gray(105)),
-                            )
-                            .on_hover_text(
-                                "No level tag — this recording is not associated \
-                                 with a track, so it appears in every track's \
-                                 history.",
-                            );
-                        }
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let recovered = entry
-                            .custom_name
-                            .as_deref()
-                            .is_some_and(|n| n == "⟲" || n.starts_with("Recovered ·"));
-                        let icon = if recovered {
-                            "⟲"
-                        } else if entry.kind == HistoryEntryKind::SaveMarker {
-                            "◆"
-                        } else if unavailable {
-                            "⊘"
-                        } else {
-                            "▶"
-                        };
-                        ui.label(
-                            egui::RichText::new(icon)
-                                .color(if unavailable {
-                                    egui::Color32::from_gray(100)
-                                } else {
-                                    kind_color(entry.kind)
-                                })
-                                .size(13.0),
-                        );
-                        if let Some(cs) = entry.finish_time_cs {
-                            let source = if entry.finish_time_exact {
-                                "the HUD timer"
-                            } else {
-                                "the start-line to finish-line ticks of the recording \
-                             (the HUD timer feed was empty; within ~0.05 s)"
-                            };
-                            ui.label(egui::RichText::new("\u{1F3C1}").size(13.0))
-                                .on_hover_text(format!(
-                                    "Crossed the finish line — race time {} from {}; \
-                                 the recording was auto-stopped there",
-                                    crate::recording::format_finish_time(
-                                        cs,
-                                        entry.finish_time_exact
-                                    ),
-                                    source
-                                ));
-                        }
-                        if editing {
-                            let id = egui::Id::new(("hist_rename", entry.entry_id));
-                            let (done, esc, name) = {
-                                let buf = &mut edit.as_mut().unwrap().1;
-                                let te = ui.add(
-                                    egui::TextEdit::singleline(buf)
-                                        .id(id)
-                                        .desired_width(170.0)
-                                        .hint_text("name…"),
-                                );
-                                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                                (te.lost_focus(), esc, buf.clone())
-                            };
-                            if esc {
-                                *edit = None;
-                            } else if done {
-                                actions.push(HistoryAction::Rename(entry.entry_id, name));
-                                *edit = None;
-                            }
-                        } else if let Some(name) =
-                            entry.custom_name.as_deref().filter(|_| !recovered)
-                        {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(name)
-                                        .size(13.0)
-                                        .strong()
-                                        .color(row_color),
-                                )
-                                .truncate(),
-                            );
-                            if !parts.total.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(parts.total.trim())
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(egui::Color32::from_gray(120)),
-                                );
-                            }
-                        } else {
-                            if !parts.total.is_empty() {
-                                let mut rt = egui::RichText::new(format!("{:>7}", parts.total))
-                                    .monospace()
-                                    .size(12.0)
-                                    .color(row_color);
-                                if parts.is_marker {
-                                    rt = rt.italics();
-                                }
-                                ui.label(rt);
-                            }
-                            let mut ctx_rt = egui::RichText::new(&parts.context)
-                                .size(12.0)
-                                .color(row_color);
-                            if parts.is_marker {
-                                ctx_rt = ctx_rt.italics();
-                            }
-                            ui.add(egui::Label::new(ctx_rt).truncate());
-                        }
-                    });
-                });
-
-                if !editing {
-                    let hover = if restorable {
-                        "Click to restore · right-click or F2 to rename"
-                    } else if entry.kind == HistoryEntryKind::SaveMarker {
-                        "Saved file marker · right-click or F2 to rename"
-                    } else {
-                        "Recording blob unavailable on disk · right-click to rename or unpin"
-                    };
-                    let mut r = body
-                        .response
-                        .interact(egui::Sense::click())
-                        .on_hover_text(hover);
-                    if restorable {
-                        r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    }
-                    crate::probe::tag_with(&r, || format!("history.row.{}", entry.entry_id));
-                    let clicked = r.clicked();
-                    r.context_menu(|ui| {
-                        if restorable && ui.button("▶  Restore").clicked() {
-                            actions.push(HistoryAction::Restore(idx));
-                            ui.close_menu();
-                        }
-                        let pin_label = if entry.pinned {
-                            "☆  Unpin"
-                        } else {
-                            "★  Pin"
-                        };
-                        if ui.button(pin_label).clicked() {
-                            actions.push(HistoryAction::SetPin(entry.entry_id, !entry.pinned));
-                            ui.close_menu();
-                        }
-                        if ui.button("✏  Rename…").clicked() {
-                            *edit = Some((
-                                entry.entry_id,
-                                entry.custom_name.clone().unwrap_or_default(),
-                            ));
-                            ui.memory_mut(|m| {
-                                m.request_focus(egui::Id::new(("hist_rename", entry.entry_id)))
                             });
-                            ui.close_menu();
-                        }
-                    });
-                    if restorable && clicked {
-                        actions.push(HistoryAction::Restore(idx));
+                    let rider = entry.rider.as_deref().zip(live_rider);
+                    let rider = rider
+                        .filter(|(stamp, live)| stamp != live)
+                        .map(|(stamp, live)| {
+                            format!(
+                                "Recorded as {}; the rider is {}. A different character or \
+                                 stance has different physics, so this take will not line up.",
+                                stamp, live
+                            )
+                        });
+                    for hover in [physics, rider].into_iter().flatten() {
+                        ui.label(
+                            egui::RichText::new("\u{26A0}")
+                                .size(11.0)
+                                .color(theme::ACCENT_WARN),
+                        )
+                        .on_hover_text(hover);
+                    }
+                    if entry.level.is_none() {
+                        ui.label(
+                            egui::RichText::new("untagged")
+                                .size(9.0)
+                                .color(theme::TEXT_MUTED),
+                        )
+                        .on_hover_text(
+                            "No level tag — this recording is not associated \
+                             with a track, so it appears in every track's \
+                             history.",
+                        );
                     }
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let recovered = entry
+                        .custom_name
+                        .as_deref()
+                        .is_some_and(|n| n == "⟲" || n.starts_with("Recovered ·"));
+                    let icon = if recovered {
+                        "⟲"
+                    } else if entry.kind == HistoryEntryKind::SaveMarker {
+                        "◆"
+                    } else if unavailable {
+                        "⊘"
+                    } else {
+                        "▶"
+                    };
+                    ui.label(
+                        egui::RichText::new(icon)
+                            .color(if unavailable {
+                                theme::TEXT_MUTED
+                            } else {
+                                kind_color(entry.kind)
+                            })
+                            .size(12.0),
+                    );
+                    if let Some(cs) = entry.finish_time_cs {
+                        let source = if entry.finish_time_exact {
+                            "the HUD timer"
+                        } else {
+                            "the start-line to finish-line ticks of the recording \
+                             (the HUD timer feed was empty; within ~0.05 s)"
+                        };
+                        ui.label(egui::RichText::new("\u{1F3C1}").size(12.5))
+                            .on_hover_text(format!(
+                                "Crossed the finish line — race time {} from {}; \
+                                 the recording was auto-stopped there",
+                                crate::recording::format_finish_time(cs, entry.finish_time_exact),
+                                source
+                            ));
+                    }
+                    if editing {
+                        let id = egui::Id::new(("hist_rename", entry.entry_id));
+                        let (done, esc, name) = {
+                            let buf = &mut edit.as_mut().unwrap().1;
+                            let te = ui.add(
+                                egui::TextEdit::singleline(buf)
+                                    .id(id)
+                                    .desired_width(155.0)
+                                    .hint_text("name…"),
+                            );
+                            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            (te.lost_focus(), esc, buf.clone())
+                        };
+                        if esc {
+                            *edit = None;
+                        } else if done {
+                            actions.push(HistoryAction::Rename(entry.entry_id, name));
+                            *edit = None;
+                        }
+                    } else if let Some(name) = entry.custom_name.as_deref().filter(|_| !recovered) {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(name)
+                                    .size(12.5)
+                                    .strong()
+                                    .color(row_color),
+                            )
+                            .truncate(),
+                        );
+                        if !parts.total.is_empty() {
+                            ui.label(
+                                egui::RichText::new(parts.total.trim())
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(theme::TEXT_SECONDARY),
+                            );
+                        }
+                    } else {
+                        if !parts.total.is_empty() {
+                            let mut rt = egui::RichText::new(format!("{:>7}", parts.total))
+                                .monospace()
+                                .size(11.5)
+                                .color(row_color);
+                            if parts.is_marker {
+                                rt = rt.italics();
+                            }
+                            ui.label(rt);
+                        }
+                        let mut ctx_rt = egui::RichText::new(&parts.context).size(11.5).color(
+                            if parts.total.is_empty() {
+                                row_color
+                            } else {
+                                theme::TEXT_SECONDARY
+                            },
+                        );
+                        if parts.is_marker {
+                            ctx_rt = ctx_rt.italics();
+                        }
+                        ui.add(egui::Label::new(ctx_rt).truncate());
+                    }
+                });
             });
-        })
-        .response
+
+            if !editing {
+                let hover = if restorable {
+                    "Click to restore · right-click or F2 to rename"
+                } else if entry.kind == HistoryEntryKind::SaveMarker {
+                    "Saved file marker · right-click or F2 to rename"
+                } else {
+                    "Recording blob unavailable on disk · right-click to rename or unpin"
+                };
+                let mut r = body
+                    .response
+                    .interact(egui::Sense::click())
+                    .on_hover_text(hover);
+                if restorable {
+                    r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+                crate::probe::tag_with(&r, || format!("history.row.{}", entry.entry_id));
+                let clicked = r.clicked();
+                r.context_menu(|ui| {
+                    if restorable && ui.button("▶  Restore").clicked() {
+                        actions.push(HistoryAction::Restore(idx));
+                        ui.close_menu();
+                    }
+                    let pin_label = if entry.pinned {
+                        "☆  Unpin"
+                    } else {
+                        "★  Pin"
+                    };
+                    if ui.button(pin_label).clicked() {
+                        actions.push(HistoryAction::SetPin(entry.entry_id, !entry.pinned));
+                        ui.close_menu();
+                    }
+                    if ui.button("✏  Rename…").clicked() {
+                        *edit = Some((
+                            entry.entry_id,
+                            entry.custom_name.clone().unwrap_or_default(),
+                        ));
+                        ui.memory_mut(|m| {
+                            m.request_focus(egui::Id::new(("hist_rename", entry.entry_id)))
+                        });
+                        ui.close_menu();
+                    }
+                });
+                if restorable && clicked {
+                    actions.push(HistoryAction::Restore(idx));
+                }
+            }
+        });
+    });
+
+    if entry.pinned && !is_current {
+        let bar = egui::Rect::from_min_max(
+            frame_resp.response.rect.min + egui::vec2(0.0, 2.0),
+            egui::pos2(
+                frame_resp.response.rect.left() + 2.5,
+                frame_resp.response.rect.bottom() - 2.0,
+            ),
+        );
+        ui.painter().rect_filled(bar, 1.5, theme::ACCENT_GOLD);
+    } else if !is_current && frame_resp.response.contains_pointer() {
+        ui.painter().rect_stroke(
+            frame_resp.response.rect,
+            5.0,
+            egui::Stroke::new(1.0_f32, theme::BORDER),
+        );
+    }
+
+    frame_resp.response
 }
 
 fn kind_color(kind: HistoryEntryKind) -> egui::Color32 {
     match kind {
-        HistoryEntryKind::Snapshot => egui::Color32::from_rgb(232, 179, 74),
-        HistoryEntryKind::SaveMarker => egui::Color32::from_rgb(120, 170, 220),
-        HistoryEntryKind::LoadSnapshot => egui::Color32::from_rgb(192, 160, 96),
+        HistoryEntryKind::Snapshot => theme::ACCENT_GOLD,
+        HistoryEntryKind::SaveMarker => theme::ACCENT_CONT,
+        HistoryEntryKind::LoadSnapshot => theme::ACCENT_PLAY,
     }
 }
 
@@ -744,5 +807,14 @@ mod tests {
         let parts = parse_entry(&history.entries()[0]);
         assert_eq!(parts.context, "Deleted D 1235-1307t");
         assert!(parts.total.is_empty(), "not 0:00.00");
+    }
+
+    #[test]
+    fn main_menu_without_live_level_hides_unfiltered_rows() {
+        let (history, _) = full_history();
+        assert!(rows_hidden(&history, true, false));
+        assert_eq!(visible_count(&history, true, false), 0);
+        assert!(!rows_hidden(&history, false, true));
+        assert_eq!(visible_count(&history, false, true), history.len());
     }
 }
