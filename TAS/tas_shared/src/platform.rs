@@ -9,6 +9,19 @@ use crate::{physics_mode_label, rider_label, transport};
 type Handle = *mut std::ffi::c_void;
 const FILE_MAP_ALL_ACCESS: u32 = 0xF001F;
 
+#[repr(C)]
+struct MemoryBasicInformation {
+    base_address: *mut std::ffi::c_void,
+    allocation_base: *mut std::ffi::c_void,
+    allocation_protect: u32,
+    #[cfg(target_pointer_width = "64")]
+    partition_id: u16,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    type_: u32,
+}
+
 extern "system" {
     #[cfg(any(test, feature = "test-mapping"))]
     fn CreateFileMappingA(
@@ -27,8 +40,24 @@ extern "system" {
         offset_low: u32,
         bytes_to_map: usize,
     ) -> *mut std::ffi::c_void;
+    fn VirtualQuery(
+        address: *const std::ffi::c_void,
+        buffer: *mut MemoryBasicInformation,
+        length: usize,
+    ) -> usize;
+    fn GetLastError() -> u32;
     fn UnmapViewOfFile(base_address: *const std::ffi::c_void) -> i32;
     fn CloseHandle(handle: Handle) -> i32;
+}
+
+unsafe fn mapped_region_size(view: *const std::ffi::c_void) -> Option<usize> {
+    let mut mbi = std::mem::zeroed::<MemoryBasicInformation>();
+    let ret = VirtualQuery(
+        view,
+        &mut mbi,
+        std::mem::size_of::<MemoryBasicInformation>(),
+    );
+    (ret >= std::mem::size_of::<MemoryBasicInformation>()).then_some(mbi.region_size)
 }
 
 pub struct TasSharedMemoryClient {
@@ -48,17 +77,34 @@ impl TasSharedMemoryClient {
         unsafe {
             let handle = OpenFileMappingA(FILE_MAP_ALL_ACCESS, 0, name.as_ptr() as *const u8);
             if handle.is_null() {
-                return Err("OpenFileMappingA failed (is TAS_Helper.dll loaded?)".into());
+                return Err(format!(
+                    "OpenFileMappingA failed (err {}; is TAS_Helper.dll loaded?)",
+                    GetLastError()
+                ));
             }
 
             let view = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, 0);
             if view.is_null() {
+                let err = GetLastError();
                 CloseHandle(handle);
-                return Err("MapViewOfFile failed".into());
+                return Err(format!("MapViewOfFile failed (err {err})"));
+            }
+            let min_size = std::mem::size_of::<TasSharedState>();
+            match mapped_region_size(view) {
+                Some(size) if size >= min_size => {}
+                other => {
+                    UnmapViewOfFile(view);
+                    CloseHandle(handle);
+                    return Err(format!(
+                        "Shared mapping too small: need at least {min_size} bytes, got {:?}",
+                        other
+                    ));
+                }
             }
             let ptr = view as *mut TasSharedState;
 
-            let version = (*ptr).version;
+            let version = std::ptr::read_volatile(std::ptr::addr_of!((*ptr).version));
+            std::sync::atomic::fence(Ordering::Acquire);
             if version != TAS_SHARED_VERSION {
                 UnmapViewOfFile(ptr as *const _);
                 CloseHandle(handle);
@@ -162,7 +208,7 @@ impl TasSharedMemoryClient {
     }
 
     pub fn reset_restart_state(&mut self) {
-        unsafe { std::ptr::write_volatile(&mut self.state_mut().restart_state, 0) }
+        unsafe { std::ptr::write_volatile(std::ptr::addr_of_mut!((*self.ptr).restart_state), 0) }
     }
 }
 
@@ -205,22 +251,31 @@ impl transport::TransportPort for TasSharedMemoryClient {
         &self.state().rec_coords[..]
     }
     fn recorded_count(&self) -> u32 {
-        self.state().recorded_count
+        self.recorded_count_volatile()
     }
     fn gate_index(&self) -> u32 {
         unsafe { std::ptr::read_volatile(&self.state().gate_index) }
     }
     fn set_continue_from_frame(&mut self, frame: u32) {
-        unsafe { std::ptr::write_volatile(&mut self.state_mut().continue_from_frame, frame) }
+        unsafe {
+            std::ptr::write_volatile(
+                std::ptr::addr_of_mut!((*self.ptr).continue_from_frame),
+                frame,
+            )
+        }
     }
     fn set_gate_align_rec(&mut self, frame: u32) {
-        unsafe { std::ptr::write_volatile(&mut self.state_mut().gate_align_rec, frame) }
+        unsafe {
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*self.ptr).gate_align_rec), frame)
+        }
     }
     fn set_input_model(&mut self, model: u32) {
-        unsafe { std::ptr::write_volatile(&mut self.state_mut().input_model, model) }
+        unsafe { std::ptr::write_volatile(std::ptr::addr_of_mut!((*self.ptr).input_model), model) }
     }
     fn set_playback_speed(&mut self, speed: f32) {
-        unsafe { std::ptr::write_volatile(&mut self.state_mut().playback_speed, speed) }
+        unsafe {
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*self.ptr).playback_speed), speed)
+        }
     }
     fn arm_generation(&self) -> u32 {
         unsafe { std::ptr::read_volatile(&self.state().arm_generation) }
@@ -229,7 +284,9 @@ impl transport::TransportPort for TasSharedMemoryClient {
         unsafe { std::ptr::read_volatile(&self.state().capture_ok) != 0 }
     }
     fn approve_cont_splice(&mut self) {
-        unsafe { std::ptr::write_volatile(&mut self.state_mut().cont_splice_approved, 1) }
+        unsafe {
+            std::ptr::write_volatile(std::ptr::addr_of_mut!((*self.ptr).cont_splice_approved), 1)
+        }
     }
     fn request_ownership(&mut self, kind: u32) -> u32 {
         crate::owner::owner_request_submit(
@@ -262,5 +319,12 @@ mod tests {
         assert_eq!(client.restart_state(), 2);
         client.reset_restart_state();
         assert_eq!(client.restart_state(), 0);
+    }
+
+    #[test]
+    fn test_mapping_region_covers_shared_state() {
+        let client = TasSharedMemoryClient::new_test_mapping();
+        let size = unsafe { mapped_region_size(client.ptr.cast()) };
+        assert!(size.is_some_and(|n| n >= std::mem::size_of::<TasSharedState>()));
     }
 }

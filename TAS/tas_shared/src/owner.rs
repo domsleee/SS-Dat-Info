@@ -5,6 +5,7 @@ use crate::state::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerAnswer {
     Owned,
+    Released,
     Busy { owner_pid: u32 },
     Refused(u32),
     Superseded,
@@ -41,7 +42,16 @@ pub fn owner_request_answer(state: &TasSharedState, seq: u32, pid: u32) -> Optio
                 std::ptr::read_volatile(&state.owner_pid),
             )
         };
-        return Some(decode(result, owner_pid));
+        std::sync::atomic::fence(Ordering::Acquire);
+        if state.owner_ack_seq.load(Ordering::Relaxed) == seq {
+            return Some(decode(result, owner_pid, pid));
+        }
+        let latest_pid = unsafe { std::ptr::read_volatile(&state.owner_pid) };
+        return Some(if latest_pid == pid {
+            OwnerAnswer::Owned
+        } else {
+            OwnerAnswer::Superseded
+        });
     }
     if ack.wrapping_sub(seq) < u32::MAX / 2 {
         let owner_pid = unsafe { std::ptr::read_volatile(&state.owner_pid) };
@@ -54,9 +64,11 @@ pub fn owner_request_answer(state: &TasSharedState, seq: u32, pid: u32) -> Optio
     None
 }
 
-fn decode(result: u32, owner_pid: u32) -> OwnerAnswer {
+fn decode(result: u32, owner_pid: u32, my_pid: u32) -> OwnerAnswer {
     match result {
-        TAS_OWNER_RESULT_OWNED => OwnerAnswer::Owned,
+        TAS_OWNER_RESULT_OWNED if owner_pid == my_pid => OwnerAnswer::Owned,
+        TAS_OWNER_RESULT_OWNED => OwnerAnswer::Superseded,
+        TAS_OWNER_RESULT_RELEASED => OwnerAnswer::Released,
         TAS_OWNER_RESULT_BUSY => OwnerAnswer::Busy { owner_pid },
         other => OwnerAnswer::Refused(other),
     }
@@ -66,6 +78,7 @@ impl std::fmt::Display for OwnerAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             OwnerAnswer::Owned => write!(f, "owned"),
+            OwnerAnswer::Released => write!(f, "released"),
             OwnerAnswer::Busy { owner_pid } => {
                 write!(f, "another controller (pid {owner_pid}) is driving the TAS")
             }
@@ -108,13 +121,15 @@ pub fn current_process_identity() -> ProcessIdentity {
         ) -> i32;
     }
     let (mut c, mut e, mut k, mut u) = Default::default();
-    unsafe {
-        GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u);
-    }
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) != 0 };
     let c: FileTime = c;
     ProcessIdentity {
         pid: std::process::id(),
-        created: ((c.high as u64) << 32) | c.low as u64,
+        created: if ok {
+            ((c.high as u64) << 32) | c.low as u64
+        } else {
+            0
+        },
     }
 }
 
@@ -177,6 +192,24 @@ mod tests {
         s.owner_ack_seq.store(first, Ordering::Release);
         let second = owner_request_submit(&mut s, TAS_OWNER_RELEASE, ME);
         assert_eq!(owner_request_answer(&s, second, ME.pid), None);
+    }
+
+    #[test]
+    fn owned_result_for_another_pid_is_superseded() {
+        let mut s = zeroed_boxed();
+        let seq = owner_request_submit(&mut s, TAS_OWNER_ACQUIRE, ME);
+        s.owner_result = TAS_OWNER_RESULT_OWNED;
+        s.owner_pid = 999;
+        s.owner_ack_seq.store(seq, Ordering::Release);
+        assert_eq!(
+            owner_request_answer(&s, seq, ME.pid),
+            Some(OwnerAnswer::Superseded)
+        );
+        s.owner_result = TAS_OWNER_RESULT_RELEASED;
+        assert_eq!(
+            owner_request_answer(&s, seq, ME.pid),
+            Some(OwnerAnswer::Released)
+        );
     }
 
     #[cfg(windows)]

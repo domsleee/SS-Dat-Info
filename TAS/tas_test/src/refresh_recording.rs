@@ -96,12 +96,13 @@ pub fn run(source: &str, out: &str) -> Result<(), String> {
         .ok_or_else(|| "source metadata is not a JSON object".to_string())?;
     set_u32(meta_obj, "recorded_count", loaded.count);
     meta_obj.remove("force_fixed_tick");
+    let (rider_character, rider_stance) = tas_shared::rider_pair(state);
     stamp_refresh_identity(
         meta_obj,
         state.renderer_id,
         state.fpu_control_word,
-        state.rider_character,
-        state.rider_stance,
+        rider_character,
+        rider_stance,
     );
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

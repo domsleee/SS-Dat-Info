@@ -11,11 +11,11 @@ pub fn describe_divergence(
     rec_gate: u32,
     at: u32,
 ) -> String {
-    let get = |coords: &[[f32; 3]], i: u32| coords.get(i as usize).copied();
-    match (
-        get(rec_coords, rec_gate + at),
-        get(play_coords, live_gate + at),
-    ) {
+    let get = |coords: &[[f32; 3]], base: u32| {
+        base.checked_add(at)
+            .and_then(|i| coords.get(i as usize).copied())
+    };
+    match (get(rec_coords, rec_gate), get(play_coords, live_gate)) {
         (Some(r), Some(p)) => format!(
             "gate+{at}: recorded ({}, {}, {}) vs replayed ({}, {}, {})",
             r[0], r[1], r[2], p[0], p[1], p[2]
@@ -78,6 +78,7 @@ pub fn check_aligned_trajectory(
     }
 
     let depth = (rec_end - rec_gate)
+        .min(play_coords.len().saturating_sub(live_gate))
         .min(ALIGN_VERIFY_FRAMES as usize)
         .min(max_depth_rel as usize);
     if depth == 0 {
@@ -188,6 +189,19 @@ mod tests {
         assert_eq!(
             check_aligned_trajectory(&play, &rec, 400, 398, 297, 299, false, u32::MAX),
             AlignVerdict::CaptureFailed
+        );
+    }
+
+    #[test]
+    fn depth_is_bounded_by_play_coords_capacity() {
+        let (play, rec) = aligned_trajectory(10, 395, 5);
+        assert_eq!(
+            check_aligned_trajectory(&play[..400], &rec[..400], 400, 400, 395, 10, true, u32::MAX),
+            AlignVerdict::Matched
+        );
+        assert_eq!(
+            describe_divergence(&play, &rec, u32::MAX, u32::MAX, 1),
+            "gate+1"
         );
     }
 }

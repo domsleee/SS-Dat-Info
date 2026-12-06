@@ -26,23 +26,26 @@ static bool ReadRaceClock(uint32_t player, uint32_t* bits, uint32_t* flags) {
     }
 }
 
-static void PublishClock(bool inGame) {
+inline void PublishClock(bool inGame) {
+    auto* s = g_state;
+    if (!s) return;
     uint32_t bits = 0xFFFFFFFFu, flags = 0;
-    if (!inGame || !ReadRaceClock(g_state->player_ptr, &bits, &flags)) {
+    if (!inGame || !ReadRaceClock(s->player_ptr, &bits, &flags)) {
         bits = 0xFFFFFFFFu;
         flags = 0;
     }
-    if (g_state->race_clock_bits == bits && g_state->race_clock_flags == flags) return;
-    InterlockedIncrement((volatile LONG*)&g_state->race_seq);
-    g_state->race_clock_bits = bits;
-    g_state->race_clock_flags = flags;
-    InterlockedIncrement((volatile LONG*)&g_state->race_seq);
+    if (s->race_clock_bits == bits && s->race_clock_flags == flags) return;
+    InterlockedIncrement((volatile LONG*)&s->race_seq);
+    s->race_clock_bits = bits;
+    s->race_clock_flags = flags;
+    InterlockedIncrement((volatile LONG*)&s->race_seq);
 }
 
 static void TickCb(SafetyHookContext&) {
-    if (!g_state) return;
-    if (g_state->game_in_game) menustate::ClearForLevel();
-    PublishClock(g_state->game_in_game != 0);
+    auto* s = g_state;
+    if (!s) return;
+    if (s->game_in_game) menustate::ClearForLevel();
+    PublishClock(s->game_in_game != 0);
 }
 
 inline bool Install(GameAddresses& addr, TasSharedState* state) {

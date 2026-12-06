@@ -329,7 +329,7 @@ pub const ARG4_SOURCE_TIME_CURRENT: u32 = 1;
 
 impl TasSharedState {
     pub fn mode_enum(&self) -> TasMode {
-        match self.mode {
+        match unsafe { std::ptr::read_volatile(&self.mode) } {
             1 => TasMode::Rec,
             2 => TasMode::Play,
             _ => TasMode::Off,
@@ -337,7 +337,7 @@ impl TasSharedState {
     }
 
     pub fn mode_str(&self) -> &'static str {
-        match self.mode {
+        match unsafe { std::ptr::read_volatile(&self.mode) } {
             1 => "REC",
             2 => "PLAY",
             _ => "OFF",

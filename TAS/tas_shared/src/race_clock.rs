@@ -14,8 +14,12 @@ pub fn race_clock(state: &TasSharedState) -> Option<RaceClock> {
             load_u32(&state.race_clock_flags),
         )
     })?;
-    (bits != u32::MAX).then(|| RaceClock {
-        seconds: f32::from_bits(bits),
+    if bits == u32::MAX {
+        return None;
+    }
+    let seconds = f32::from_bits(bits);
+    (seconds.is_finite() && seconds >= 0.0).then_some(RaceClock {
+        seconds,
         started: flags & TAS_RACE_CLOCK_STARTED != 0,
         finished: flags & TAS_RACE_CLOCK_FINISHED != 0,
     })
@@ -46,12 +50,16 @@ pub fn race_finish(state: &TasSharedState) -> Option<RaceFinish> {
 
 pub fn hud_time_cs(state: &TasSharedState) -> Option<u32> {
     let clock = race_clock(state)?;
+    let cw = unsafe { std::ptr::read_volatile(&state.fpu_control_word) };
     clock
         .started
-        .then(|| hud_cs(clock.seconds, extended_precision(state.fpu_control_word)))
+        .then(|| hud_cs(clock.seconds, extended_precision(cw)))
 }
 
 pub fn ticks(seconds: f32, limit: u32) -> Option<u32> {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return None;
+    }
     let mut t = 0.0f32;
     for n in 0..=limit {
         if t.to_bits() == seconds.to_bits() {
@@ -66,6 +74,9 @@ pub fn ticks(seconds: f32, limit: u32) -> Option<u32> {
 }
 
 pub fn hud_cs(seconds: f32, extended: bool) -> u32 {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return 0;
+    }
     let (mm, cc) = if extended {
         let t = seconds as f64;
         (
@@ -79,7 +90,9 @@ pub fn hud_cs(seconds: f32, extended: bool) -> u32 {
         )
     };
     let ss = seconds.trunc() as u32 % 60;
-    mm * 6000 + ss * 100 + cc
+    mm.saturating_mul(6000)
+        .saturating_add(ss.saturating_mul(100))
+        .saturating_add(cc)
 }
 
 pub fn extended_precision(fpu_control_word: u32) -> bool {
@@ -155,5 +168,19 @@ mod tests {
         assert!(!extended_precision(0x007F));
         assert!(extended_precision(0x027F));
         assert!(extended_precision(0x037F));
+    }
+
+    #[test]
+    fn non_finite_and_negative_clocks_are_rejected_without_overflow() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            let mut state = zeroed_boxed();
+            state.race_clock_bits = bad.to_bits();
+            state.race_clock_flags = TAS_RACE_CLOCK_STARTED;
+            assert_eq!(race_clock(&state), None);
+            assert_eq!(ticks(bad, 100), None);
+            assert_eq!(hud_cs(bad, true), 0);
+            assert_eq!(hud_cs(bad, false), 0);
+        }
+        assert_eq!(hud_cs(f32::MAX, true), u32::MAX);
     }
 }

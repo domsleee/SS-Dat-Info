@@ -77,6 +77,8 @@ impl GameConnection {
                 self.shared = Some(s);
                 self.connect_error = None;
                 self.cycle_fc_seeded = false;
+                self.game_exit_reported_pid = None;
+                self.crash_seq_seen = 0;
                 true
             }
             Err(e) => {
@@ -103,6 +105,9 @@ impl GameConnection {
         self.game_pid_cached = None;
         self.game_pid_seen = None;
         self.expect_ring_restart = None;
+        self.crash_seq_seen = 0;
+        self.last_resolved_epoch = None;
+        self.last_resolved_level = None;
     }
 
     pub(crate) fn sample_activity(&mut self, now: Instant) -> Option<u32> {
@@ -151,6 +156,9 @@ impl GameConnection {
     pub(crate) fn reset_for_new_game(&mut self, fc: u32) {
         self.rebaseline(fc);
         self.game_pid_cached = None;
+        self.crash_seq_seen = 0;
+        self.last_resolved_epoch = None;
+        self.last_resolved_level = None;
     }
 
     pub(crate) fn arming_allowed(&self, now: Instant) -> bool {
@@ -229,7 +237,6 @@ impl GameConnection {
         use tas_shared::TasLogSeverity;
         if shared.state().log_write_seq < self.log_read_cursor {
             self.log_read_cursor = 0;
-            self.expect_ring_restart = None;
         }
         let (entries, new_cursor) = shared.state().read_log_entries(self.log_read_cursor);
         self.log_read_cursor = new_cursor;

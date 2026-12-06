@@ -48,17 +48,19 @@ bool run() {
         TAS_SHARED_MEMORY_NAME, sizeof(TasSharedState)));
 
     auto* state = g_sharedMem.state;
+    const uint32_t initRenderer = renderer::Detect();
     crash::Install(state);
 
-    bool replay_ok = InstallReplayCapture(g_addr, state);
-    bool observer_ok = InstallObserverCave(g_addr, state);
-    bool key_handler_ok = InstallKeyHandlerCave(g_addr, state);
-    bool cycle_ok = InstallCycleCave(g_addr, state);
-    bool tick_ok = InstallTickCave(g_addr, state);
-    bool f5_ok = f5restart::Install(g_addr);
-    bool lifecycle_ok = lifecycle::Install(g_addr, state);
+    const bool core_ok =
+        InstallReplayCapture(g_addr, state) &&
+        InstallObserverCave(g_addr, state) &&
+        InstallKeyHandlerCave(g_addr, state) &&
+        InstallCycleCave(g_addr, state) &&
+        InstallTickCave(g_addr, state) &&
+        f5restart::Install(g_addr) &&
+        lifecycle::Install(g_addr, state);
 
-    if (!(replay_ok && observer_ok && key_handler_ok && cycle_ok && tick_ok && f5_ok && lifecycle_ok)) {
+    if (!core_ok) {
         Log("FATAL: required TAS hook installation failed; rolling back all core hooks");
         RollbackAll();
         return false;
@@ -75,7 +77,7 @@ bool run() {
     menustate::Install(g_addr, state);
 
     Log(std::format("  Renderer plugin at init: {} (the x87 precision is logged when a race starts)",
-        renderer::Name(renderer::Detect())));
+        renderer::Name(initRenderer)));
     Log("=== TAS_Helper.dll ready ===");
     return true;
 }

@@ -118,8 +118,6 @@ static uint8_t g_prevMask = 0;
 
 static uint8_t g_ownedBits = 0;
 
-static bool g_heldWritten = false;
-
 static bool g_recReconcile = false;
 
 static uint8_t g_observedHeld[TAS_MAX_TICKS];
@@ -149,11 +147,16 @@ static void CallBB3B10OnTransitions(TasSharedState* s, GameAddresses* addr,
         s->arg4_source = ARG4_SOURCE_TIME_CURRENT;
     }
 
-    ++g_tasInjectionDepth;
-    for (const auto& k : heldkeys::kRealKeys) {
-        if (transitions & k.bit) bb3b10(thisPtr, k.code, (mask & k.bit) ? 1 : 0, t.lo, t.hi);
+    struct ScopedInjection {
+        ScopedInjection() { ++g_tasInjectionDepth; }
+        ~ScopedInjection() { --g_tasInjectionDepth; }
+    };
+    {
+        ScopedInjection scope;
+        for (const auto& k : heldkeys::kRealKeys) {
+            if (transitions & k.bit) bb3b10(thisPtr, k.code, (mask & k.bit) ? 1 : 0, t.lo, t.hi);
+        }
     }
-    --g_tasInjectionDepth;
 
     s->bb3b10_call_count++;
 }
@@ -204,7 +207,6 @@ static void ClearHeldCode(uint32_t code) {
 
 static void ReleaseTasInput(TasSharedState* s, GameAddresses* addr) {
     (void)s;
-    g_heldWritten = false;
     const uint8_t held = ClearTasInputState(addr);
     if (!held) return;
     FlushObserverQueue();
@@ -226,6 +228,7 @@ static constexpr LONG REFRESH_STAMP_TICKS = 100;
 static volatile uint32_t g_contArmed = 0;
 
 static void ApplyStopTransition(TasSharedState* s, bool protectRestart) {
+    const bool wasFast = s->mode != MODE_OFF && s->playback_speed > 1.0f;
     s->cont_suppress_input = protectRestart ? 1u : 0u;
     s->mode = MODE_OFF;
     if (s->restart_state == 1) {
@@ -233,9 +236,11 @@ static void ApplyStopTransition(TasSharedState* s, bool protectRestart) {
         s->restart_state = 0;
     }
     ReleaseTasInput(s, g_cycleCaveAddr);
+    s->playback_pos = 0;
     s->continue_from_frame = 0;
     g_contArmed = 0;
     ClearGateAlign(s);
+    if (wasFast) g_spliceDrainPending = true;
     g_cyclePendingLog = 3;
 }
 
@@ -289,6 +294,7 @@ static void ArmPlay(TasSharedState* s) {
 static void RefuseArmContinue(TasSharedState* s, const char* reason) {
     LogRing(s, LOG_ERROR, reason);
     s->mode = MODE_OFF;
+    s->playback_pos = 0;
     s->continue_from_frame = 0;
     g_contArmed = 0;
     ClearGateAlign(s);
@@ -296,7 +302,8 @@ static void RefuseArmContinue(TasSharedState* s, const char* reason) {
 }
 
 static void ArmContinue(TasSharedState* s) {
-    if (s->continue_from_frame == 0 || s->continue_from_frame > s->recorded_count) {
+    const uint32_t maxFrame = s->recorded_count < TAS_MAX_TICKS ? s->recorded_count : TAS_MAX_TICKS;
+    if (s->continue_from_frame == 0 || s->continue_from_frame > maxFrame) {
         RefuseArmContinue(s, "ARM_CONTINUE: invalid splice point");
         return;
     }
@@ -430,6 +437,7 @@ static void CompleteContinueSplice(TasSharedState* s) {
         s->mode = MODE_REC;
         s->continue_from_frame = 0;
         g_contArmed = 0;
+        ClearGateAlign(s);
         g_spliceDrainPending = true;
         g_cycleLogParam = rec_splice;
         g_cyclePendingLog = 6;
@@ -463,6 +471,7 @@ static void StopForLeftRace(TasSharedState* s) {
         f5restart::Cancel();
         s->restart_state = 0;
     }
+    InterlockedExchange((volatile LONG*)&s->command, CMD_IDLE);
     s->cont_suppress_input = 0;
 }
 
@@ -471,6 +480,7 @@ static void RecTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
     if (index >= TAS_MAX_TICKS) {
         LogRing(s, LOG_WARN, "REC stopped: recording buffer full (TAS_MAX_TICKS)");
         s->mode = MODE_OFF;
+        ClearGateAlign(s);
         ReleaseTasInput(s, addr);
         g_cyclePendingLog = 3;
         return;
@@ -486,7 +496,6 @@ static void RecTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
         WriteDIBufferReal(GetDIBuffer(kbobj), physical);
         g_prevMask = 0;
         g_ownedBits = 0;
-        g_heldWritten = false;
     }
     g_execMode = MODE_REC;
     g_execTick = index;
@@ -532,10 +541,13 @@ static void PlayTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
         play_end = live_gate + (rec_count - s->gate_align_rec);
     }
     if (pos >= play_end) {
+        const bool wasFast = s->playback_speed > 1.0f;
         s->mode = MODE_OFF;
+        s->continue_from_frame = 0;
         ClearGateAlign(s);
         ReleaseTasInput(s, addr);
         g_contArmed = 0;
+        if (wasFast) g_spliceDrainPending = true;
         g_cycleLogParam = pos;
         g_cyclePendingLog = 4;
         return;
@@ -555,7 +567,6 @@ static void PlayTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
 
     if (s->input_model == TAS_INPUT_MODEL_HELD) {
         if (!WithHeld([=](volatile uint8_t* held) { heldkeys::Write(held, mask); })) s->capture_ok = 0;
-        g_heldWritten = true;
     } else {
         uint8_t observed = 0;
         if (valid && src < TAS_MAX_TICKS &&

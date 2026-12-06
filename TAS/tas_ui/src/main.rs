@@ -310,6 +310,10 @@ mod tests {
         s.mode = TasMode::Rec as u32;
         s.continue_from_frame = 0;
         app.conn.shared = Some(shared);
+        app.take.identity.stamps = Some(recording::IdentityStamps {
+            trajectory_ticks: Some(40),
+            ..Default::default()
+        });
         app.session.last_mode = TasMode::Play as u32;
         app.session.pending = Some(crate::session::StartContext::Continue { splice: 80 });
         app.track_mode_transitions();

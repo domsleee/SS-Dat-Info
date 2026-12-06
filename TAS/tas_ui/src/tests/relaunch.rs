@@ -473,3 +473,46 @@ fn a_fault_behind_the_games_own_dialog_raises_the_banner_while_it_lives() {
     app.conn.poll_crash_record(11, &mut app.log_lines);
     assert!(app.conn.game_exit_banner.is_none(), "shown once per record");
 }
+
+#[test]
+fn process_change_reports_saved_take_and_log_drain_preserves_ring_restart_expectation() {
+    let mut app = app_recording_in_dead_mapping(450);
+    app.check_game_health();
+    app.on_game_process_changed(11, 22);
+    let banner = app.conn.game_exit_banner.clone().expect("banner");
+    assert!(banner.contains("saved to history"), "{banner}");
+    assert_eq!(app.conn.expect_ring_restart, Some(22));
+    app.conn.log_read_cursor = 40;
+    app.conn.shared.as_mut().unwrap().state_mut().log_write_seq = 0;
+    app.conn.drain_dll_log(&mut app.log_lines);
+    assert_eq!(app.conn.log_read_cursor, 0);
+    assert_eq!(
+        app.conn.expect_ring_restart,
+        Some(22),
+        "log rewind must not disarm the relaunch tracker before frame_count drops"
+    );
+}
+
+#[test]
+fn disconnect_clears_stale_take_identity_and_live_metadata() {
+    let mut app = test_app();
+    app.conn.shared = Some(TasSharedMemoryClient::new_test_mapping());
+    app.conn.last_resolved_level = Some("FE".into());
+    app.take.identity.level = Some("FE".into());
+    app.take.identity.rider = Some("Keith · regular".into());
+    app.history.list.set_live_level(Some("FE"));
+    app.history
+        .list
+        .set_live_rider(Some("Keith · regular".into()));
+    app.session.finish.at_tick = Some(120);
+    app.session.finish.valid = true;
+
+    app.disconnect_from_dead_game();
+
+    assert_eq!(app.take.identity.level, None);
+    assert_eq!(app.take.identity.rider, None);
+    assert_eq!(app.conn.last_resolved_level, None);
+    assert_eq!(app.history.list.live_level(), None);
+    assert_eq!(app.history.list.live_rider(), None);
+    assert_eq!(app.session.finish.at_tick, None);
+}

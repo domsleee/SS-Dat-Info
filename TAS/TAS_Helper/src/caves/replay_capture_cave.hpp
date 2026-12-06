@@ -20,7 +20,30 @@ inline void UninstallReplayCapture() {
     g_replayAddr = nullptr;
 }
 
-static ReplayCaptureState g_capture;
+inline ReplayCaptureState g_capture;
+inline uint32_t g_seenRejected[8] = {};
+inline uint32_t g_seenRejectedCount = 0;
+
+static bool RememberRejected(uint32_t ptr) {
+    for (uint32_t i = 0; i < g_seenRejectedCount; i++) {
+        if (g_seenRejected[i] == ptr) return false;
+    }
+    if (g_seenRejectedCount < 8) {
+        g_seenRejected[g_seenRejectedCount++] = ptr;
+    } else {
+        g_seenRejected[ptr & 7u] = ptr;
+    }
+    return true;
+}
+
+inline void ResetReplayCapture(TasSharedState* s) {
+    g_capture = ReplayCaptureState{};
+    g_seenRejectedCount = 0;
+    if (s) {
+        s->replay_ptr = 0;
+        s->player_ptr = 0;
+    }
+}
 
 static void ReplayCaptureCb(SafetyHookContext& ctx) {
     auto* s = g_replayState;
@@ -54,8 +77,12 @@ static void ReplayCaptureCb(SafetyHookContext& ctx) {
         const bool human = kind == OWNER_HUMAN;
         const uint32_t rejectedBefore = g_capture.rejected;
         const bool adopted = ReplayCaptureAdopt(newPtr, human, g_capture);
-        if (adopted) s->replay_ptr = newPtr;
-        if ((adopted || g_capture.rejected != rejectedBefore) && ++s_logged <= 60) {
+        if (adopted) {
+            s->replay_ptr = newPtr;
+            s->player_ptr = trace.owner;
+        }
+        const bool shouldLog = adopted || (g_capture.rejected != rejectedBefore && RememberRejected(newPtr));
+        if (shouldLog && ++s_logged <= 60) {
             w.Put("replay-capture ecx=");
             w.PutHex(newPtr);
             w.Put(" owner=");
@@ -84,9 +111,7 @@ bool InstallReplayCapture(GameAddresses& addr, TasSharedState* state) {
 
     g_replayState = state;
     g_replayAddr = &addr;
-    g_capture = ReplayCaptureState{};
-    state->replay_ptr = 0;
-    state->player_ptr = 0;
+    ResetReplayCapture(state);
     Log(std::format("Replay capture: hooking at {:p} (SG+0x9E8F0), human = Player vtable {:#010x}",
                     (void*)addr.replay_capture_site, addr.player_vtable));
 

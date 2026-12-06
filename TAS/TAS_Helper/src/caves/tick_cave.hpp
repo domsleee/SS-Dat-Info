@@ -148,7 +148,7 @@ static void TickCave_Callback(SafetyHookContext& ctx) {
         bool catchup_drain =
             !splice_parked
             && ((realTick > CATCHUP_THRESHOLD
-                    && (s->playback_speed == 1.0f || resumed_from_freeze))
+                    && (s->mode == MODE_OFF || s->playback_speed == 1.0f || resumed_from_freeze))
                 || (g_spliceDrainPending && realTick > 1));
         g_spliceDrainPending = false;
 

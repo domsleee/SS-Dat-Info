@@ -306,13 +306,15 @@ public:
         }
 
         memset(state, 0, sizeof(TasSharedState));
-        state->version = TAS_SHARED_VERSION;
         state->playback_speed = 1.0f;
         state->level_id = 0xFFFFFFFFu;
         state->race_time_cs = 0xFFFFFFFFu;
         state->race_start_ts = 0xFFFFFFFFu;
         state->rider_stance = 0xFFFFFFFFu;
+        state->race_clock_bits = 0xFFFFFFFFu;
         state->arg4_source = ARG4_SOURCE_NONE;
+        MemoryBarrier();
+        state->version = TAS_SHARED_VERSION;
         return true;
     }
 

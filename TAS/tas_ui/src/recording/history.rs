@@ -256,6 +256,14 @@ impl RecordingHistory {
         self.level_resolving = true;
     }
 
+    pub fn clear_live_identity(&mut self) {
+        self.live_physics = None;
+        self.live_rider = None;
+        self.live_stamps = None;
+        self.live_level = None;
+        self.level_resolving = false;
+    }
+
     pub fn level_is_resolving(&self) -> bool {
         self.level_resolving
     }

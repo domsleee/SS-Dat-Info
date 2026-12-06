@@ -60,6 +60,9 @@ impl TasApp {
     pub(crate) fn new() -> Self {
         let mut app = Self::blank(settings::Settings::load());
         app.conn.open();
+        if app.conn.shared.is_some() {
+            app.conn.game_pid_seen = app.host.game_pid();
+        }
 
         let history_dir = history_store::default_history_dir();
         let history_notices = app.history.open_stores(&history_dir);
@@ -160,6 +163,7 @@ impl TasApp {
 
     pub(crate) fn try_reconnect(&mut self) {
         if self.conn.try_reconnect() {
+            self.conn.game_pid_seen = self.host.game_pid();
             self.editor.detach();
             self.push_log("Connected to TAS_Helper.dll shared memory");
             self.adopt_buffer_identity();
@@ -618,8 +622,10 @@ impl TasApp {
                 && self.session.pending_splice().is_some()
             {
                 let splice = self.session.pending_splice().unwrap_or(continue_from);
-                if let Some(shared) = self.conn.shared.as_mut() {
-                    take_buffer::TakeBuffer::adopt_replayed_prefix(shared.state_mut(), splice);
+                if self.take.trajectory_limit() < splice {
+                    if let Some(shared) = self.conn.shared.as_mut() {
+                        take_buffer::TakeBuffer::adopt_replayed_prefix(shared.state_mut(), splice);
+                    }
                 }
             }
             let need_snapshot = current_mode == TasMode::Rec as u32

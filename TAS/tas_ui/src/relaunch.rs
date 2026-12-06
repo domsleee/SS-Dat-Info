@@ -46,9 +46,16 @@ impl TasApp {
             .shared
             .as_ref()
             .map_or(TasMode::Off as u32, |shared| shared.mode_volatile());
+        let take_saved = if mapping_is_old && self.session.active.is_some() {
+            self.capture_take_from_mapping(
+                "The game process that owned the recording in progress is gone",
+            )
+        } else {
+            false
+        };
         if mapping_is_old {
             self.conn
-                .report_game_exit(old_pid, false, &mut self.log_lines);
+                .report_game_exit(old_pid, take_saved, &mut self.log_lines);
         }
         let why = format!(
             "Supreme.exe was replaced (pid {old_pid} → {new_pid}) with tas_ui still mapped: \
@@ -64,6 +71,15 @@ impl TasApp {
             self.conn.expect_ring_restart = None;
             self.conn.log_read_cursor = 0;
         }
+    }
+
+    fn reset_view_for_game_boundary(&mut self) {
+        self.editor.detach();
+        self.take.replace_identity(Default::default());
+        self.session.finish.clear(self.conn.live_finish_seq());
+        self.session.finish.baseline_armed = false;
+        self.view.drift = crate::view::DriftView::default();
+        self.history.list.clear_live_identity();
     }
 
     fn reset_session_view_for_new_game(&mut self, why: &str, fc: u32, mapping_is_old: bool) {
@@ -93,8 +109,7 @@ impl TasApp {
         self.session.pending = None;
         self.transport
             .forget_for_new_game(self.conn.shared.as_mut(), mapping_is_old);
-        self.editor.detach();
-        self.take.replace_identity(Default::default());
+        self.reset_view_for_game_boundary();
         self.session.last_mode = TasMode::Off as u32;
     }
 
@@ -150,9 +165,9 @@ impl TasApp {
         self.push_log("Game process not found — disconnecting shared memory");
         self.capture_take_from_mapping("Game exited during a recording");
         self.conn.disconnect();
-        self.editor.detach();
         self.transport.clear_catchup();
         self.reset_continue_runtime_state();
+        self.reset_view_for_game_boundary();
         self.session.last_mode = TasMode::Off as u32;
     }
 }

@@ -30,6 +30,9 @@ void __fastcall Observer_Detour(void* ecx, void* edx, uint32_t keyIndex,
         }
 
         if (s->cont_suppress_input && keyIndex != GameAddresses::KEY_ESC) {
+            if ((pressed & 0xFF) == 0 && !heldkeys::IsTasCode(keyIndex)) {
+                ClearHeldCode(keyIndex);
+            }
             s->bb3b10_block_count++;
             return;
         }

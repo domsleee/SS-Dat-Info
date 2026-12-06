@@ -49,6 +49,10 @@ public:
             os_.close(h);
             return OWNER_RESULT_WRONG_PROCESS;
         }
+        if (os_.poll(h) != OwnerLiveness::Alive) {
+            os_.close(h);
+            return OWNER_RESULT_NO_PROCESS;
+        }
         handle_ = h;
         pid_ = pid;
         created_ = created;

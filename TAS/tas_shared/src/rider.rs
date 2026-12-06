@@ -9,7 +9,7 @@ pub const TAS_CHARACTER_OTHER: u32 = 7;
 
 pub fn character_id_from_name(name: &str) -> u32 {
     let name = name.trim();
-    if name.is_empty() {
+    if name.is_empty() || name.eq_ignore_ascii_case("unknown") {
         return TAS_CHARACTER_UNKNOWN;
     }
     for id in TAS_CHARACTER_KEITH..=TAS_CHARACTER_OTHER {
@@ -65,10 +65,18 @@ pub fn rider_mismatch_advice(
     fn split(label: &str) -> (&str, Option<&str>) {
         let mut parts = label.splitn(2, " · ");
         let character = parts.next().unwrap_or(label);
-        (character, parts.next().filter(|s| !s.is_empty()))
+        (
+            character,
+            parts
+                .next()
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown")),
+        )
     }
     let (want_char, want_stance) = split(want);
     let (have_char, have_stance) = split(have);
+    if want_char.eq_ignore_ascii_case("unknown") || have_char.eq_ignore_ascii_case("unknown") {
+        return None;
+    }
     let screen = if want_char != have_char {
         "Select Character (and Select Board for the stance)"
     } else {
@@ -161,5 +169,15 @@ mod tests {
         assert!(no_stance.contains("Select Character"), "{}", no_stance);
         assert_eq!(rider_mismatch_advice(Some("Keith · goofy"), None), None);
         assert_eq!(rider_mismatch_advice(None, Some("Keith · goofy")), None);
+        assert_eq!(
+            rider_mismatch_advice(Some("Keith · unknown"), Some("Keith · regular")),
+            None
+        );
+        assert_eq!(
+            rider_mismatch_advice(Some("Keith · regular"), Some("Keith · unknown")),
+            None
+        );
+        assert_eq!(character_id_from_name("unknown"), TAS_CHARACTER_UNKNOWN);
+        assert_eq!(character_id_from_name("Unknown"), TAS_CHARACTER_UNKNOWN);
     }
 }

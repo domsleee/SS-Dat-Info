@@ -7,6 +7,8 @@
 #include "cycle_cave.hpp"
 #include "menu_cave.hpp"
 #include "owner_cave.hpp"
+#include "race_timer_cave.hpp"
+#include "replay_capture_cave.hpp"
 #include "../fpu_safe_hook.hpp"
 
 namespace lifecycle {
@@ -33,6 +35,8 @@ static void OnStop(SafetyHookContext&) {
     auto* s = g_state;
     if (!s) return;
     StopForLeftRace(s);
+    ResetReplayCapture(s);
+    racetimer::PublishClock(false);
     levelcontext::PublishLeft(s);
     s->game_in_game = 0;
 }

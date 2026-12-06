@@ -22,10 +22,13 @@ static void HandleRequest(TasSharedState* s) {
     const uint32_t seq = s->owner_request_seq;
     if (seq == s->owner_ack_seq) return;
     MemoryBarrier();
+    const uint32_t kind = s->owner_request_kind;
+    const uint32_t pid = s->owner_request_pid;
     const uint64_t created =
         ((uint64_t)s->owner_request_created_hi << 32) | s->owner_request_created_lo;
-    const uint32_t result =
-        g_tracker.Handle(s->owner_request_kind, s->owner_request_pid, created);
+    MemoryBarrier();
+    if (s->owner_request_seq != seq) return;
+    const uint32_t result = g_tracker.Handle(kind, pid, created);
     if (result == OWNER_RESULT_RELEASED) s->cont_suppress_input = 0;
     s->owner_result = result;
     Publish(s);

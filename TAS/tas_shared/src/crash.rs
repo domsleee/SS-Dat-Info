@@ -30,22 +30,35 @@ pub fn game_exit(state: &TasSharedState, pid: u32) -> GameExit {
 }
 
 pub fn crash_record(state: &TasSharedState, pid: u32) -> Option<CrashRecord> {
-    if state.crash_seq.load(Ordering::Acquire) == 0 {
-        return None;
+    for _ in 0..8 {
+        let seq1 = state.crash_seq.load(Ordering::Acquire);
+        if seq1 == 0 {
+            return None;
+        }
+        let read = |v: &u32| unsafe { std::ptr::read_volatile(v) };
+        let crash_pid = read(&state.crash_pid);
+        let code = read(&state.crash_code);
+        let address = read(&state.crash_address);
+        let module = unsafe { std::ptr::read_volatile(&state.crash_module) };
+        let module_offset = read(&state.crash_module_offset);
+        let game_call = read(&state.crash_game_call);
+        std::sync::atomic::fence(Ordering::Acquire);
+        if state.crash_seq.load(Ordering::Relaxed) != seq1 {
+            continue;
+        }
+        if crash_pid != pid {
+            return None;
+        }
+        let len = module.iter().position(|&b| b == 0).unwrap_or(module.len());
+        return Some(CrashRecord {
+            code,
+            address,
+            module: String::from_utf8_lossy(&module[..len]).into_owned(),
+            module_offset,
+            game_call,
+        });
     }
-    let read = |v: &u32| unsafe { std::ptr::read_volatile(v) };
-    if read(&state.crash_pid) != pid {
-        return None;
-    }
-    let module = unsafe { std::ptr::read_volatile(&state.crash_module) };
-    let len = module.iter().position(|&b| b == 0).unwrap_or(module.len());
-    Some(CrashRecord {
-        code: read(&state.crash_code),
-        address: read(&state.crash_address),
-        module: String::from_utf8_lossy(&module[..len]).into_owned(),
-        module_offset: read(&state.crash_module_offset),
-        game_call: read(&state.crash_game_call),
-    })
+    None
 }
 
 pub fn game_call_name(call: u32) -> &'static str {

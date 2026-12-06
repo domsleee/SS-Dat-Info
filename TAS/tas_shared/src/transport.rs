@@ -149,8 +149,11 @@ impl TransportController {
     }
 
     pub fn release(&mut self, port: &mut impl TransportPort) {
-        if self.owned {
+        if self.owned || self.phase == Phase::OwnWaitAck {
             self.owned = false;
+            if self.phase == Phase::OwnWaitAck {
+                self.phase = Phase::Aborted;
+            }
             port.request_ownership(TAS_OWNER_RELEASE);
         }
     }
@@ -158,7 +161,6 @@ impl TransportController {
     fn step_phase(&mut self, port: &mut impl TransportPort) -> StepOutcome {
         let rec = TasMode::Rec as u32;
         let play = TasMode::Play as u32;
-        port.set_playback_speed(self.cfg.speed);
         match self.phase {
             Phase::Start => {
                 self.owner_seq = port.request_ownership(TAS_OWNER_ACQUIRE);
@@ -180,14 +182,14 @@ impl TransportController {
                 }
             },
             Phase::Stop => {
-                port.set_continue_from_frame(self.cfg.continue_from_frame);
-                port.set_gate_align_rec(0);
                 port.send_command(self.restart_stop_command());
                 self.phase = Phase::StopWaitAck;
                 StepOutcome::InProgress
             }
             Phase::StopWaitAck => {
                 if port.command_idle() && port.mode() == TasMode::Off as u32 {
+                    port.set_continue_from_frame(0);
+                    port.set_gate_align_rec(0);
                     port.reset_restart_state();
                     port.send_command(TasCommand::Restart);
                     self.phase = Phase::RestartWaitDone;
@@ -199,6 +201,7 @@ impl TransportController {
                     return StepOutcome::InProgress;
                 }
                 port.reset_restart_state();
+                port.set_playback_speed(self.cfg.speed);
                 port.set_continue_from_frame(self.cfg.continue_from_frame);
                 port.set_gate_align_rec(self.cfg.gate_align_rec);
                 port.set_input_model(self.cfg.input_model);
@@ -214,11 +217,20 @@ impl TransportController {
             Phase::ArmWaitAck => {
                 if port.arm_generation() == self.arm_generation_at_arm {
                     StepOutcome::InProgress
+                } else if self.cfg.arm == Arm::Continue
+                    && port.mode() == TasMode::Off as u32
+                    && port.playback_pos() == 0
+                {
+                    self.phase = Phase::Aborted;
+                    StepOutcome::Aborted {
+                        reason: "the DLL refused the arm (nothing replayed)".to_string(),
+                    }
                 } else {
                     self.finish(CompletedVia::Unjudged)
                 }
             }
             Phase::Watch => {
+                port.set_playback_speed(self.cfg.speed);
                 if port.arm_generation() == self.arm_generation_at_arm {
                     return StepOutcome::InProgress;
                 }
@@ -254,7 +266,11 @@ impl TransportController {
                     }
                     let spawn_matches =
                         match (port.play_coords().first(), port.rec_coords().first()) {
-                            (Some(p), Some(r)) => p.map(f32::to_bits) == r.map(f32::to_bits),
+                            (Some(p), Some(r)) => {
+                                p.iter().all(|v| v.is_finite())
+                                    && r.iter().all(|v| v.is_finite())
+                                    && p.map(f32::to_bits) == r.map(f32::to_bits)
+                            }
                             _ => false,
                         };
                     if !spawn_matches {
@@ -362,9 +378,6 @@ impl TransportController {
             return StepOutcome::Aborted { reason };
         }
         self.retries_used += 1;
-        port.set_continue_from_frame(self.cfg.continue_from_frame);
-        port.set_gate_align_rec(0);
-        port.set_playback_speed(self.cfg.speed);
         port.send_command(self.restart_stop_command());
         self.phase = Phase::StopWaitAck;
         StepOutcome::Reroll {
@@ -545,8 +558,8 @@ mod tests {
         assert_eq!(c.step(&mut p), StepOutcome::InProgress);
         assert_eq!(p.commands, vec![TasCommand::StopForRestart]);
         assert_eq!(
-            p.gate_align_rec, 0,
-            "stale alignment must clear before STOP"
+            p.gate_align_rec, 777,
+            "alignment must not be cleared while a prior run may still be stopping"
         );
         assert_eq!(c.step(&mut p), StepOutcome::InProgress);
         assert_eq!(
@@ -604,7 +617,10 @@ mod tests {
                 observed: Some(0),
             }
         );
-        assert_eq!(p.gate_align_rec, 0, "reroll STOP must clear alignment");
+        assert_eq!(
+            p.gate_align_rec, 299,
+            "reroll STOP must not clear alignment before mode is OFF"
+        );
 
         drive_reroll_to_judge(&mut c, &mut p);
         let (play_coords, rec_coords) = aligned_trajectory(299, 300, 101);
@@ -825,8 +841,12 @@ mod tests {
             c.step(&mut p),
             StepOutcome::Reroll { attempt: 1, .. }
         ));
-        assert_eq!(p.continue_from_frame, 320, "splice re-asserted on reroll");
+        assert_eq!(
+            p.continue_from_frame, 0,
+            "reroll STOP must not stage splice before restart"
+        );
         drive_reroll_to_judge(&mut c, &mut p);
+        assert_eq!(p.continue_from_frame, 320, "splice re-asserted on reroll");
         p.playback_pos = 298;
         match c.step(&mut p) {
             StepOutcome::Aborted { reason } => assert!(reason.contains("diverged"), "{reason}"),
@@ -914,10 +934,54 @@ mod tests {
         }
         assert!(p.commands.is_empty());
         assert_eq!(
+            p.playback_speed, 0.0,
+            "a refused cycle must not overwrite playback_speed"
+        );
+        assert_eq!(
             p.owner_requests,
             vec![TAS_OWNER_ACQUIRE],
             "a refused request owns nothing to release"
         );
+    }
+
+    #[test]
+    fn cancelling_during_own_wait_ack_releases_ownership_once() {
+        let mut p = FakePort {
+            owner_answer: Some(None),
+            ..Default::default()
+        };
+        let mut c = TransportController::new(cfg(Arm::Play, 0));
+        assert_eq!(c.step(&mut p), StepOutcome::InProgress);
+        assert_eq!(p.playback_speed, 0.0);
+        c.release(&mut p);
+        c.release(&mut p);
+        assert_eq!(p.owner_requests, vec![TAS_OWNER_ACQUIRE, TAS_OWNER_RELEASE]);
+    }
+
+    #[test]
+    fn unaligned_refused_cont_arm_aborts() {
+        let mut p = FakePort::default();
+        let mut c = TransportController::new(cfg(Arm::Continue, 0));
+        c.step(&mut p);
+        c.step(&mut p);
+        p.restart_state = 2;
+        c.step(&mut p);
+        p.mode = TasMode::Off as u32;
+        p.playback_pos = 0;
+        assert!(matches!(c.step(&mut p), StepOutcome::Aborted { .. }));
+        assert!(c.is_terminal());
+    }
+
+    #[test]
+    fn nan_spawn_coordinates_never_match() {
+        let mut p = aligned_port(101);
+        p.play_coords[0] = [f32::NAN, 0.0, 0.0];
+        p.rec_coords[0] = [f32::NAN, 0.0, 0.0];
+        let mut c = aligned_cont(250, 0);
+        drive_to_judge(&mut c, &mut p);
+        p.playback_pos = 10;
+        assert!(matches!(c.step(&mut p), StepOutcome::Aborted { .. }));
+        assert!(!p.splice_approved);
     }
 
     #[test]

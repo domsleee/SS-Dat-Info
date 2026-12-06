@@ -89,3 +89,52 @@ fn the_splice_is_judged_after_the_prefix_is_adopted() {
     );
     assert_eq!(h.log_count("CONT splice"), 1);
 }
+
+#[test]
+fn unedited_cont_splice_does_not_mask_real_splice_drift() {
+    let mut app = crate::tests::test_app();
+    let mut shared = tas_shared::TasSharedMemoryClient::new_test_mapping();
+    {
+        let s = shared.state_mut();
+        s.arm_generation = 7;
+        s.recorded_count = 100;
+        for t in 0..100 {
+            s.rec_coords[t] = if t < 10 {
+                [1.0, 2.0, 3.0]
+            } else {
+                [t as f32, 0.0, 0.0]
+            };
+        }
+        s.gate_index = 12;
+        for k in 0..70 {
+            s.play_coords[12 + k] = [(10 + k) as f32, 0.0, 0.0];
+        }
+        s.play_coords[81][0] += 0.5;
+        s.playback_pos = 82;
+        s.segment_start_frame = 80;
+        s.mode = TasMode::Rec as u32;
+        s.continue_from_frame = 0;
+    }
+    app.conn.shared = Some(shared);
+    app.session.last_mode = TasMode::Play as u32;
+    app.session.pending = Some(crate::session::StartContext::Continue { splice: 80 });
+
+    app.track_mode_transitions();
+    app.scan_drift();
+
+    let s = app.conn.shared.as_ref().unwrap().state();
+    assert_eq!(
+        s.rec_coords[79],
+        [79.0, 0.0, 0.0],
+        "unedited CONT must not overwrite recorded prefix coordinates"
+    );
+    assert!(
+        app.log_lines
+            .lines()
+            .iter()
+            .any(|l| l.contains("CONT splice 80: X=0.500000000 Z=0.000000000")),
+        "{:?}",
+        app.log_lines.lines()
+    );
+    assert!(app.view.drift.tracker.banner_visible(s));
+}

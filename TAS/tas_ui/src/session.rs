@@ -33,6 +33,7 @@ pub(crate) struct FinishWatch {
     pub(crate) baseline_armed: bool,
     pub(crate) at_tick: Option<u32>,
     pub(crate) hud_cs: Option<u32>,
+    pub(crate) valid: bool,
 }
 
 impl FinishWatch {
@@ -42,11 +43,13 @@ impl FinishWatch {
         }
         self.at_tick = None;
         self.hud_cs = None;
+        self.valid = false;
     }
 
     pub(crate) fn clear(&mut self, live_seq: u32) {
         self.at_tick = None;
         self.hud_cs = None;
+        self.valid = false;
         self.seen_seq = live_seq;
     }
 
@@ -59,19 +62,20 @@ impl FinishWatch {
             return None;
         }
         self.at_tick = Some(finish.tick);
-        self.hud_cs = Some(tas_shared::race_clock::hud_cs(
-            finish.seconds,
-            tas_shared::race_clock::extended_precision(state.fpu_control_word),
-        ));
+        self.valid = finish.valid;
+        let cw = unsafe { std::ptr::read_volatile(&state.fpu_control_word) };
+        self.hud_cs =
+            (finish.valid && finish.seconds.is_finite() && finish.seconds >= 0.0).then(|| {
+                tas_shared::race_clock::hud_cs(
+                    finish.seconds,
+                    tas_shared::race_clock::extended_precision(cw),
+                )
+            });
         let time = match self.hud_cs {
-            Some(cs) if finish.valid => {
-                format!(" (race time {})", recording::format_recording_duration(cs))
-            }
-            _ => " (a checkpoint was missed: no official time)".to_string(),
+            Some(cs) => format!(" (race time {})", recording::format_recording_duration(cs)),
+            None if !finish.valid => " (a checkpoint was missed: no official time)".to_string(),
+            None => String::new(),
         };
-        if !finish.valid {
-            self.hud_cs = None;
-        }
         Some(format!(
             "\u{1F3C1} Finished at tick {}{} — recording stopped",
             finish.tick, time
@@ -85,8 +89,10 @@ impl FinishWatch {
         level_code: impl FnOnce() -> Option<&'static str>,
     ) -> Option<recording::FinishStamp> {
         let tick = self.at_tick?;
-        let hud = self.hud_cs.unwrap_or(u32::MAX);
-        Some(if hud != u32::MAX {
+        if !self.valid {
+            return None;
+        }
+        Some(if let Some(hud) = self.hud_cs {
             recording::FinishStamp {
                 cs: hud,
                 exact: true,

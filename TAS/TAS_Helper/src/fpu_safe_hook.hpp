@@ -3,7 +3,7 @@
 #include <cstring>
 #include <safetyhook.hpp>
 
-inline volatile uint16_t g_hookFpuControlWord = 0;
+inline thread_local uint16_t g_hookFpuControlWord = 0;
 
 template <void (*Body)(SafetyHookContext&)>
 static void FpuSafeHook(SafetyHookContext& ctx) {
@@ -11,8 +11,10 @@ static void FpuSafeHook(SafetyHookContext& ctx) {
     __asm { fsave [fpu] }
     uint16_t cw;
     std::memcpy(&cw, fpu, sizeof(cw));
+    const uint16_t prev = g_hookFpuControlWord;
     g_hookFpuControlWord = cw;
     Body(ctx);
+    g_hookFpuControlWord = prev;
     __asm { frstor [fpu] }
 }
 

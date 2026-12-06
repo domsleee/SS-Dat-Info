@@ -90,7 +90,8 @@ pub fn load_recording_path(
         Ok(meta) => {
             let live_physics =
                 tas_shared::physics_mode_label(state.renderer_id, state.fpu_control_word);
-            let live_rider = tas_shared::rider_label(state.rider_character, state.rider_stance);
+            let (rider_character, rider_stance) = tas_shared::rider_pair(state);
+            let live_rider = tas_shared::rider_label(rider_character, rider_stance);
             warn_identity_mismatch(
                 log,
                 (meta.physics_label().as_deref(), live_physics.as_deref()),

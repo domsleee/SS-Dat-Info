@@ -51,51 +51,56 @@ static bool IsIdLike(const char* s) { return s[0] == 'I' && s[1] == 'D' && s[2] 
 inline SRWLOCK g_pubLock = SRWLOCK_INIT;
 inline char g_lastDoc[TAS_MENU_DOC_MAX] = {};
 inline uint32_t g_lastSelector = 0xFFFFFFFFu;
+inline HANDLE g_installThread = nullptr;
+inline volatile LONG g_stopInstall = 0;
 
 static void Publish(const char* screen, uint32_t selector, const char* doc) {
-    if (!g_state) return;
+    auto* s = g_state;
+    if (!s) return;
     AcquireSRWLockExclusive(&g_pubLock);
     const bool changed = strcmp(doc, g_lastDoc) != 0 ||
-                         strncmp(g_state->menu_screen, screen, TAS_MENU_SCREEN_MAX) != 0 ||
+                         strncmp(s->menu_screen, screen, TAS_MENU_SCREEN_MAX) != 0 ||
                          g_lastSelector != selector;
     if (changed) {
-        InterlockedIncrement((volatile LONG*)&g_state->menu_seq);
+        InterlockedIncrement((volatile LONG*)&s->menu_seq);
         uint32_t i = 0;
-        for (; screen[i] && i < TAS_MENU_SCREEN_MAX - 1; i++) g_state->menu_screen[i] = screen[i];
-        g_state->menu_screen[i] = 0;
+        for (; screen[i] && i < TAS_MENU_SCREEN_MAX - 1; i++) s->menu_screen[i] = screen[i];
+        s->menu_screen[i] = 0;
         g_lastSelector = selector;
         const size_t n = strlen(doc) + 1;
-        memcpy(g_state->menu_doc, doc, n);
-        InterlockedIncrement((volatile LONG*)&g_state->menu_seq);
+        memcpy(s->menu_doc, doc, n);
+        InterlockedIncrement((volatile LONG*)&s->menu_seq);
         memcpy(g_lastDoc, doc, n);
     }
     ReleaseSRWLockExclusive(&g_pubLock);
 }
 
-inline void Clear() { Publish("", 0xFFFFFFFFu, ""); }
+inline void Clear() {
+    g_screen[0] = 0;
+    Publish("", 0xFFFFFFFFu, "");
+}
 
 using GetActiveComponent = uint32_t(__fastcall*)(uint32_t);
 using WantFocusFn = uint8_t(__fastcall*)(uint32_t);
 
 static uint32_t ReadItemFields(uint32_t child, MenuItem& it) {
-    __try {
-        if (child < 0x10000) return 0;
-        const uint32_t vt = *(uint32_t*)child;
-        if (!g_imgMainMenu.Has(vt) && !g_imgUit.Has(vt)) return 0;
-        const uint32_t tl = *(uint32_t*)(child + 0x44);
-        const bool hasLabel = tl >= 0x10000 && g_imgSrUit.Has(*(uint32_t*)tl) &&
-                              ReadMenuString(tl + 4, it.label, sizeof it.label);
-        if (!hasLabel) it.label[0] = 0;
-        if (!ReadMenuString(child + 0x10, it.name, sizeof it.name)) it.name[0] = 0;
-        if (!hasLabel && !IsIdLike(it.name)) return 0;
-        const uint32_t wantFocus = *(uint32_t*)(vt + 0x2C);
-        if (!g_imgMainMenu.Has(wantFocus) && !g_imgUit.Has(wantFocus)) return 0;
-        it.enabled = *(uint8_t*)(child + 0x24);
-        it.visible = *(uint8_t*)(child + 0x25);
-        return wantFocus;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
-    }
+    if (child < 0x10000) return 0;
+    const uint32_t vt = SafeRead32(child);
+    if (!g_imgMainMenu.Has(vt) && !g_imgUit.Has(vt)) return 0;
+    const uint32_t tl = SafeRead32(child + 0x44);
+    const uint32_t tlVt = tl >= 0x10000 ? SafeRead32(tl) : 0;
+    const bool hasLabel = tlVt != 0 && g_imgSrUit.Has(tlVt) &&
+                          ReadMenuString(tl + 4, it.label, sizeof it.label);
+    if (!hasLabel) it.label[0] = 0;
+    if (!ReadMenuString(child + 0x10, it.name, sizeof it.name)) it.name[0] = 0;
+    if (!hasLabel && !IsIdLike(it.name)) return 0;
+    const uint32_t wantFocus = SafeRead32(vt + 0x2C);
+    if (!g_imgMainMenu.Has(wantFocus) && !g_imgUit.Has(wantFocus)) return 0;
+    uint8_t flags[2] = {};
+    if (!SafeCopy(child + 0x24, flags, sizeof flags)) return 0;
+    it.enabled = flags[0];
+    it.visible = flags[1];
+    return wantFocus;
 }
 
 static bool ReadItem(uint32_t child, uint32_t focusedComp, MenuItem& it) {
@@ -242,26 +247,27 @@ static uint32_t RunCommand(uint32_t uiMenu, uint32_t kind, const char* target, c
     }
 }
 
-static void Answer(uint32_t seq, uint32_t result) {
-    g_state->menu_cmd_result = result;
-    InterlockedExchange((volatile LONG*)&g_state->menu_cmd_ack, (LONG)seq);
+static void Answer(TasSharedState* s, uint32_t seq, uint32_t result) {
+    s->menu_cmd_result = result;
+    InterlockedExchange((volatile LONG*)&s->menu_cmd_ack, (LONG)seq);
 }
 
-static bool ConsumeCommand(uint32_t uiMenu) {
-    const uint32_t seq = g_state->menu_cmd_seq;
-    if (seq == g_state->menu_cmd_ack) return false;
-    AcquireSRWLockExclusive(&g_cmdLock);
+static bool ConsumeCommand(TasSharedState* s, uint32_t uiMenu) {
+    if (s->menu_cmd_seq == s->menu_cmd_ack) return false;
+    if (!TryAcquireSRWLockExclusive(&g_cmdLock)) return false;
     bool ran = false;
-    if (seq != g_state->menu_cmd_ack) {
+    const uint32_t seq = s->menu_cmd_seq;
+    MemoryBarrier();
+    if (seq != s->menu_cmd_ack) {
         char target[TAS_MENU_CMD_TARGET_MAX], screen[TAS_MENU_SCREEN_MAX];
-        for (uint32_t i = 0; i < TAS_MENU_CMD_TARGET_MAX; i++) target[i] = g_state->menu_cmd_target[i];
-        for (uint32_t i = 0; i < TAS_MENU_SCREEN_MAX; i++) screen[i] = g_state->menu_cmd_screen[i];
+        for (uint32_t i = 0; i < TAS_MENU_CMD_TARGET_MAX; i++) target[i] = s->menu_cmd_target[i];
+        for (uint32_t i = 0; i < TAS_MENU_SCREEN_MAX; i++) screen[i] = s->menu_cmd_screen[i];
         target[TAS_MENU_CMD_TARGET_MAX - 1] = 0;
         screen[TAS_MENU_SCREEN_MAX - 1] = 0;
-        const uint32_t kind = g_state->menu_cmd_kind;
+        const uint32_t kind = s->menu_cmd_kind;
         AdoptPendingPage();
         const uint32_t result = RunCommand(uiMenu, kind, target, screen);
-        Answer(seq, result);
+        Answer(s, seq, result);
         char msg[TAS_LOG_ENTRY_SIZE];
         menumodel::TextWriter w{msg, sizeof msg};
         w.Put("Menu cmd #");
@@ -274,7 +280,7 @@ static bool ConsumeCommand(uint32_t uiMenu) {
         w.Put(screen);
         w.Put("' -> ");
         w.PutU32(result);
-        LogRing(g_state, LOG_INFO, w.Finish());
+        LogRing(s, LOG_INFO, w.Finish());
         ran = true;
     }
     ReleaseSRWLockExclusive(&g_cmdLock);
@@ -282,21 +288,23 @@ static bool ConsumeCommand(uint32_t uiMenu) {
 }
 
 static void ExecuteCb(SafetyHookContext& ctx) {
-    if (!g_state) return;
+    auto* s = g_state;
+    if (!s) return;
     const uint32_t uiMenu = (uint32_t)ctx.ecx;
     g_lastExecuteMs = GetTickCount64();
-    const bool ran = ConsumeCommand(uiMenu);
+    const bool ran = ConsumeCommand(s, uiMenu);
     Snapshot(uiMenu, ran);
 }
 
 inline void Housekeeping() {
-    if (!g_state) return;
+    auto* s = g_state;
+    if (!s) return;
     const uint64_t now = GetTickCount64();
     const uint64_t last = g_lastExecuteMs;
     const bool executing = last && now - last < kExecuteIdleMs;
-    if (!executing && g_state->menu_screen[0]) Clear();
-    const uint32_t seq = g_state->menu_cmd_seq;
-    if (seq == g_state->menu_cmd_ack) {
+    if (!executing && s->menu_screen[0]) Clear();
+    const uint32_t seq = s->menu_cmd_seq;
+    if (seq == s->menu_cmd_ack) {
         g_pendingSeq = 0;
         return;
     }
@@ -307,15 +315,18 @@ inline void Housekeeping() {
     }
     if (executing || now - g_pendingSinceMs < kExpireMs) return;
     if (!TryAcquireSRWLockExclusive(&g_cmdLock)) return;
-    if (seq != g_state->menu_cmd_ack) {
-        Answer(seq, TAS_MENU_RESULT_EXPIRED);
+    const uint32_t lockedSeq = s->menu_cmd_seq;
+    MemoryBarrier();
+    if (lockedSeq == seq && seq != s->menu_cmd_ack) {
+        Answer(s, seq, TAS_MENU_RESULT_EXPIRED);
         Log(std::format("Menu cmd #{}: expired - no menu executing for {} ms", seq, now - last));
     }
     ReleaseSRWLockExclusive(&g_cmdLock);
 }
 
 inline void ClearForLevel() {
-    if (g_state && g_state->menu_screen[0]) Clear();
+    auto* s = g_state;
+    if (s && s->menu_screen[0]) Clear();
 }
 
 static void InstallCommands(uint8_t* base) {
@@ -361,9 +372,11 @@ static void InstallCommands(uint8_t* base) {
 static DWORD WINAPI InstallThread(LPVOID) {
     HMODULE mm = nullptr;
     for (int i = 0; i < 600 && !mm; i++) {
+        if (InterlockedCompareExchange(&g_stopInstall, 0, 0) != 0) return 0;
         mm = GetModuleHandleA("Main_Menu.dll");
         if (!mm) Sleep(100);
     }
+    if (InterlockedCompareExchange(&g_stopInstall, 0, 0) != 0) return 0;
     if (!mm) {
         Log("Menu state: Main_Menu.dll never loaded - menu screen unavailable");
         return 0;
@@ -375,6 +388,7 @@ static DWORD WINAPI InstallThread(LPVOID) {
         Log("Menu state: Change_Page site did not validate - menu screen unavailable");
         return 0;
     }
+    if (InterlockedCompareExchange(&g_stopInstall, 0, 0) != 0) return 0;
     g_mainMenuBase = (uint32_t)(uintptr_t)base;
     g_imgMainMenu = ImageRangeOf("Main_Menu.dll");
     g_imgUit = ImageRangeOf("UIT.dll");
@@ -386,18 +400,32 @@ static DWORD WINAPI InstallThread(LPVOID) {
             ? std::format("Menu state: hooked UI_Menu::Change_Page at {:p} (Main_Menu.dll {:p})",
                           (void*)(base + 0x1A7C0), (void*)base)
             : "Menu state: create_mid on Change_Page FAILED");
-    if (g_changePageHook) InstallCommands(base);
+    if (g_changePageHook && InterlockedCompareExchange(&g_stopInstall, 0, 0) == 0) {
+        InstallCommands(base);
+    }
     return 0;
 }
 
 inline void Install(GameAddresses&, TasSharedState* state) {
+    InterlockedExchange(&g_stopInstall, 0);
     g_state = state;
-    HANDLE t = CreateThread(nullptr, 0, InstallThread, nullptr, 0, nullptr);
-    if (t) CloseHandle(t);
-    else Log("Menu state: failed to start install thread");
+    if (state && (state->menu_seq & 1)) {
+        InterlockedIncrement((volatile LONG*)&state->menu_seq);
+    }
+    g_installThread = CreateThread(nullptr, 0, InstallThread, nullptr, 0, nullptr);
+    if (!g_installThread) Log("Menu state: failed to start install thread");
 }
 
 inline void Disable() {
+    InterlockedExchange(&g_stopInstall, 1);
+    if (g_installThread) {
+        WaitForSingleObject(g_installThread, 2000);
+        CloseHandle(g_installThread);
+        g_installThread = nullptr;
+    }
+    g_executeHook = {};
+    g_changePageHook = {};
+    g_cmdInstalled = false;
     g_state = nullptr;
 }
 

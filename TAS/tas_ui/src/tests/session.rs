@@ -111,3 +111,41 @@ fn a_cycle_queued_before_a_rec_is_finalized_keeps_both() {
         Some(crate::session::StartContext::Continue { splice: 50 })
     );
 }
+
+#[test]
+fn disqualified_finish_does_not_stamp_fabricated_finish_time() {
+    let mut app = idle_in_level_app(200);
+    app.session.active = Some(crate::session::ActiveSession {
+        kind: RecordingSessionKind::Rec,
+        start_tick: 0,
+        max_recorded_count: 200,
+    });
+    {
+        let state = app.conn.shared.as_mut().unwrap().state_mut();
+        state.mode = TasMode::Rec as u32;
+        state.race_finish_tick = 180;
+        state.race_finish_mode = TasMode::Rec as u32;
+        state.race_finish_valid = 0;
+        state.race_finish_time_bits = 1.5f32.to_bits();
+        state
+            .race_finish_seq
+            .store(2, std::sync::atomic::Ordering::Release);
+    }
+    let msg = app
+        .session
+        .finish
+        .observe(app.conn.shared.as_ref().unwrap().state())
+        .expect("finish message");
+    assert!(msg.contains("no official time"), "{msg}");
+    let snapshot =
+        recording::RecordingSnapshot::from_state(app.conn.shared.as_ref().unwrap().state());
+    app.finalize_recording_session(&snapshot, 200);
+    let entry = app.history.list.entries().last().unwrap();
+    assert_eq!(entry.finish_time_cs, None);
+    assert!(!entry.finish_time_exact);
+    assert!(
+        entry.label.starts_with("Recorded"),
+        "disqualified run must not get a Finish label: {}",
+        entry.label
+    );
+}

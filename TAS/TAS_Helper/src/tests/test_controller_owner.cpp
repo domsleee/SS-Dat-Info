@@ -62,6 +62,11 @@ static void FakeTests() {
         check(g_procs[1].open_handles == 0, "refused_open_is_closed");
         check(t.Handle(OWNER_ACQUIRE, 7, 700) == OWNER_RESULT_NO_PROCESS, "missing_process_is_refused");
         check(t.Handle(9, 1, 150) == OWNER_RESULT_BAD_KIND, "unknown_kind_is_refused");
+        g_procs[1].state = OwnerLiveness::Exited;
+        check(t.Handle(OWNER_ACQUIRE, 1, 150) == OWNER_RESULT_NO_PROCESS && t.pid() == 0,
+              "already_exited_process_cannot_acquire");
+        check(g_procs[1].open_handles == 0, "exited_acquire_closes_handle");
+        g_procs[1].state = OwnerLiveness::Alive;
         check(t.Handle(OWNER_ACQUIRE, 1, 150) == OWNER_RESULT_OWNED, "acquire_after_refusals");
         g_procs[1].state = OwnerLiveness::Unknown;
         check(t.OwnerGone() && t.pid() == 0, "unanswerable_handle_counts_as_gone");
