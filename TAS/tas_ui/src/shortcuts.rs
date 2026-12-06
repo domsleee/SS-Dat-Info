@@ -88,10 +88,19 @@ impl TasApp {
         actions
     }
 
+    #[cfg(test)]
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) -> Vec<transport::Action> {
+        self.handle_shortcuts_with_focus(ctx, false)
+    }
+
+    pub(crate) fn handle_shortcuts_with_focus(
+        &mut self,
+        ctx: &egui::Context,
+        prior_keyboard_focus: bool,
+    ) -> Vec<transport::Action> {
         let mut actions = Vec::new();
 
-        let wants_keyboard = ctx.wants_keyboard_input();
+        let wants_keyboard = prior_keyboard_focus || ctx.wants_keyboard_input();
 
         let (zoom_in, zoom_out, save, open) = ctx.input(|input| {
             let ctrl = input.modifiers.ctrl || input.modifiers.mac_cmd;

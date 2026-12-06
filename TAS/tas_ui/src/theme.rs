@@ -49,12 +49,18 @@ pub fn mode_color(mode: TasMode, catchup: bool) -> egui::Color32 {
 
 fn load_system_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let prop_candidates = [
-        r"C:\Windows\Fonts\Inter-Regular-slnt=0.ttf",
-        r"C:\Windows\Fonts\segoeui.ttf",
+    let mut prop_candidates = vec![
+        std::path::PathBuf::from(r"C:\Windows\Fonts\Inter-Regular-slnt=0.ttf"),
+        std::path::PathBuf::from(r"C:\Windows\Fonts\Inter-Regular.ttf"),
     ];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let user_fonts = std::path::PathBuf::from(local).join(r"Microsoft\Windows\Fonts");
+        prop_candidates.push(user_fonts.join("Inter-Regular-slnt=0.ttf"));
+        prop_candidates.push(user_fonts.join("Inter-Regular.ttf"));
+    }
+    prop_candidates.push(std::path::PathBuf::from(r"C:\Windows\Fonts\segoeui.ttf"));
     for path in prop_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Ok(bytes) = std::fs::read(&path) {
             fonts
                 .font_data
                 .insert("ui_sans".to_owned(), egui::FontData::from_owned(bytes));

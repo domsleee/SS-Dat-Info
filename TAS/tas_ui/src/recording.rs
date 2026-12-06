@@ -16,7 +16,7 @@ pub use snapshot::{PersistedSnapshot, RecordingSnapshot};
 
 use serde::{Deserialize, Serialize};
 
-const TAS_TICKS_PER_SECOND: u32 = 100;
+pub const TAS_TICKS_PER_SECOND: u32 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordingSessionKind {

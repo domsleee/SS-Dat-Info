@@ -182,3 +182,51 @@ fn cont_splice_with_failed_capture_keeps_existing_trajectory() {
     assert_eq!(s.rec_coords[50], [50.0, 0.0, 0.0]);
     assert_eq!(s.rec_coords[79], [79.0, 0.0, 0.0]);
 }
+
+#[test]
+fn paste_race_time_and_f12_in_same_frame_arms_cont_at_pasted_time() {
+    let mut h = Harness::with_standard_take();
+    let anchor = h.app.current_timer_anchor();
+    let expected = (anchor + 100).min(h.state().recorded_count);
+    assert!(expected > 0);
+
+    h.click("transport.from");
+    h.clear_field();
+    h.frame_with(
+        vec![
+            Event::Paste("0:01.00".into()),
+            Event::Key {
+                key: Key::F12,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+    );
+    assert_eq!(
+        h.app.view.continue_from_frame, expected,
+        "same-frame Paste + F12 must resolve the pasted race time before arming CONT"
+    );
+    assert_eq!(
+        h.app.transport.running_command(),
+        Some(TasCommand::ArmContinue),
+        "same-frame Paste + F12 must arm ArmContinue, not ArmRec"
+    );
+}
+
+#[test]
+fn end_button_in_off_mode_targets_recorded_end_even_after_partial_playback() {
+    let mut h = Harness::with_standard_take();
+    let total = h.state().recorded_count;
+    assert!(total > 100);
+    h.app.conn.shared.as_mut().unwrap().state_mut().playback_pos = 42;
+    h.app.view.stage_continue_frame(10);
+    h.frame();
+    h.click("transport.snap");
+    assert_eq!(
+        h.app.view.continue_from_frame, total,
+        "End button in Off mode must jump to recorded_count, not stale playback_pos"
+    );
+}

@@ -250,6 +250,7 @@ pub struct TimelineProps {
     pub watching_script: bool,
     pub compact: bool,
     pub catchup_active: bool,
+    pub aligned_bases: Option<(u32, u32)>,
 }
 
 #[derive(Default)]
@@ -259,6 +260,8 @@ pub struct TimelineOutcome {
     pub commit_undo: bool,
     pub action_label: Option<String>,
     pub open_text_script: bool,
+    pub hovered: bool,
+    pub wheel_used: bool,
 }
 
 fn edit_action_label(mode: DragMode, orig: InputEvent, now: InputEvent) -> String {
@@ -342,6 +345,10 @@ fn render_toolbar(
                 .size(13.5)
                 .color(theme::TEXT_PRIMARY),
         );
+        if total > 0 && !editable {
+            theme::pill(ui, "Locked", theme::BG_WELL, theme::TEXT_SECONDARY, 10.0)
+                .on_hover_text("Stop playback or recording (F11) to edit inputs");
+        }
         if let Some(ref text) = range_text {
             ui.label(
                 egui::RichText::new(text)
@@ -349,10 +356,6 @@ fn render_toolbar(
                     .size(11.0)
                     .color(theme::TEXT_SECONDARY),
             );
-            if !editable {
-                theme::pill(ui, "Locked", theme::BG_WELL, theme::TEXT_SECONDARY, 10.0)
-                    .on_hover_text("Stop playback or recording (F11) to edit inputs");
-            }
         }
     };
 
@@ -459,7 +462,7 @@ pub fn show(
         view.clamp(total);
         let timer_anchor = game_timer_anchor(state, take_level);
 
-        let active_tick = active_timeline_tick(state);
+        let active_tick = active_timeline_tick(state, props.aligned_bases);
         if let Some((pos, _)) = active_tick {
             view.follow(pos as u32, total);
         }
@@ -503,6 +506,7 @@ pub fn show(
 
         let visible_rect = rect.intersect(ui.clip_rect());
         if edit.drag.is_none() && ui.rect_contains_pointer(visible_rect) {
+            outcome.hovered = true;
             if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
                 let (scroll, shift) = ui.input(|i| (i.raw_scroll_delta, i.modifiers.shift));
                 let pan_px = if scroll.x.abs() > 0.0 {
@@ -513,14 +517,17 @@ pub fn show(
                     0.0
                 };
                 if pan_px.abs() > 0.0 {
+                    outcome.wheel_used = true;
                     let dt = (-pan_px / bar_width * view.span().max(1) as f32).round() as i64;
                     if dt != 0 {
                         view.pan(dt, total);
                     }
                 } else if scroll.y.abs() > 0.0 {
+                    outcome.wheel_used = true;
                     let frac = ((p.x - bar_left) / bar_width).clamp(0.0, 1.0);
                     let cursor_tick = view.start as f32 + frac * view.span().max(1) as f32;
-                    let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
+                    let steps = (scroll.y / 40.0).clamp(-3.0, 3.0);
+                    let factor = 0.85_f32.powf(steps);
                     view.zoom_at(cursor_tick, factor, total);
                 }
             }
@@ -661,16 +668,14 @@ pub fn show(
             );
             let text = format_game_time(t, timer_anchor);
             let est_w = text.len() as f32 * 6.2 + 8.0;
-            let lx0 = (px - est_w * 0.5).clamp(
-                bar_left + 2.0,
-                (bar_right - est_w - 4.0).max(bar_left + 2.0),
-            );
+            let lx0 = px - est_w * 0.5;
             let lx1 = lx0 + est_w;
+            let in_bounds = lx0 >= bar_left + 1.0 && lx1 <= bar_right - 1.0;
             let collides_cont =
                 cont_badge_rect.is_some_and(|r| lx1 > r.left() - 4.0 && lx0 < r.right() + 4.0);
-            if lx0 >= last_label_right + 6.0 && !collides_cont {
+            if in_bounds && lx0 >= last_label_right + 6.0 && !collides_cont {
                 painter.text(
-                    egui::pos2(lx0 + est_w * 0.5, rect.top() + RULER_HEIGHT * 0.48),
+                    egui::pos2(px, rect.top() + RULER_HEIGHT * 0.48),
                     egui::Align2::CENTER_CENTER,
                     text,
                     egui::FontId::monospace(9.5),
@@ -867,19 +872,21 @@ pub fn show(
             .on_hover_text("Click or drag ruler to move the CONT start point");
 
         let block_gesture = edit.drag.is_some() || drag_just_ended || outcome.commit_undo;
-        if !block_gesture
-            && (ruler_resp.clicked() || ruler_resp.dragged_by(egui::PointerButton::Primary))
-        {
-            if let Some(pos) = ruler_resp.interact_pointer_pos() {
+        let ruler_scrubbed = ruler_resp.clicked()
+            || ruler_resp.dragged_by(egui::PointerButton::Primary)
+            || ruler_resp.drag_stopped_by(egui::PointerButton::Primary);
+        if !block_gesture && ruler_scrubbed {
+            let pos = ruler_resp
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|i| i.pointer.interact_pos()));
+            if let Some(pos) = pos {
                 let rel = ((pos.x - bar_left) / bar_width).clamp(0.0, 1.0);
                 let frame = (view.start + (rel * span_f).round() as u32).min(total);
-                if frame != *continue_from {
-                    *continue_from = frame;
-                    outcome.continue_changed = true;
-                    continue_tick = frame.min(total);
-                    cont_badge_rect = badge_for_tick(continue_tick);
-                    ui.ctx().request_repaint();
-                }
+                *continue_from = frame;
+                outcome.continue_changed = true;
+                continue_tick = frame.min(total);
+                cont_badge_rect = badge_for_tick(continue_tick);
+                ui.ctx().request_repaint();
             }
         } else if !block_gesture
             && (response.clicked()
@@ -888,14 +895,12 @@ pub fn show(
             if let Some(pos) = response.interact_pointer_pos() {
                 if open_lane_space(pos, lanes, &block_rects) {
                     if let Some(tick) = lane_tick(pos, lanes, view.start, span_f) {
-                        let frame = tick.min(total.saturating_sub(1));
-                        if frame != *continue_from {
-                            *continue_from = frame;
-                            outcome.continue_changed = true;
-                            continue_tick = frame.min(total);
-                            cont_badge_rect = badge_for_tick(continue_tick);
-                            ui.ctx().request_repaint();
-                        }
+                        let frame = tick.min(total);
+                        *continue_from = frame;
+                        outcome.continue_changed = true;
+                        continue_tick = frame.min(total);
+                        cont_badge_rect = badge_for_tick(continue_tick);
+                        ui.ctx().request_repaint();
                     }
                 }
             }
@@ -1119,7 +1124,7 @@ fn edit_controls(
                         .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT_CONT)),
                 )
                 .on_hover_text(format!("Set CONT start frame to {}t", ev.start));
-            if cont_here.clicked() && *continue_from != ev.start {
+            if cont_here.clicked() {
                 *continue_from = ev.start;
                 outcome.continue_changed = true;
             }
@@ -1363,14 +1368,20 @@ fn auto_scroll_position(
     }
 }
 
-fn active_timeline_tick(state: &TasSharedState) -> Option<(usize, TasMode)> {
+fn active_timeline_tick(
+    state: &TasSharedState,
+    aligned_bases: Option<(u32, u32)>,
+) -> Option<(usize, TasMode)> {
     let total = state.recorded_count as usize;
     if total == 0 {
         return None;
     }
     let mode = state.mode_enum();
     match mode {
-        TasMode::Play => Some(((state.playback_pos as usize).min(total - 1), mode)),
+        TasMode::Play => {
+            let tick = crate::panels::status::recorded_playback_tick(state, aligned_bases) as usize;
+            Some((tick.min(total - 1), mode))
+        }
         TasMode::Rec => Some((total - 1, mode)),
         TasMode::Off => None,
     }
@@ -1804,7 +1815,7 @@ mod tests {
             state.mode = mode as u32;
             state.recorded_count = recorded;
             state.playback_pos = playback;
-            assert_eq!(active_timeline_tick(&state), want, "{mode:?}");
+            assert_eq!(active_timeline_tick(&state, None), want, "{mode:?}");
         }
     }
 
@@ -2023,6 +2034,51 @@ mod tests {
             h.from > 60,
             "dragging ruler past the block right edge must move CONT past 60 (got {})",
             h.from
+        );
+    }
+
+    #[test]
+    fn ruler_release_commits_final_position_and_same_frame_click_signals_sync() {
+        let mut h = Harness::new();
+        let block = h.left_block();
+        let ruler_y = block.top() - BLOCK_INSET - RULER_HEIGHT * 0.5;
+        let press = egui::pos2(block.center().x, ruler_y);
+        let mid = egui::pos2(block.right() + 20.0, ruler_y);
+        let release = egui::pos2(block.right() + 120.0, ruler_y);
+        h.frame(vec![egui::Event::PointerMoved(press)]);
+        h.frame(vec![button(press, true)]);
+        h.frame(vec![egui::Event::PointerMoved(mid)]);
+        let mid_from = h.from;
+        let (rel_out, _) = h.frame(vec![
+            egui::Event::PointerMoved(release),
+            button(release, false),
+        ]);
+        assert!(rel_out.continue_changed);
+        assert!(
+            h.from > mid_from,
+            "moving on release frame must advance CONT past {mid_from} (got {})",
+            h.from
+        );
+
+        let before = h.from;
+        let (changed, after) = h.click(release);
+        assert!(
+            changed && after == before,
+            "clicking ruler at existing CONT frame must still signal continue_changed to clear invalid From text"
+        );
+    }
+
+    #[test]
+    fn active_tick_uses_gate_aligned_playback_position() {
+        let mut state = zeroed_boxed();
+        state.mode = TasMode::Play as u32;
+        state.recorded_count = 1000;
+        state.gate_align_rec = 300;
+        state.gate_index = 330;
+        state.playback_pos = 520;
+        assert_eq!(
+            active_timeline_tick(&state, None),
+            Some((490, TasMode::Play))
         );
     }
 }

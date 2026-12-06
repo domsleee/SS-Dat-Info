@@ -15,6 +15,8 @@ pub(crate) struct View {
     pub(crate) drift: DriftView,
     pub(crate) prev_global_keys: [bool; 4],
     pub(crate) show_shortcuts: bool,
+    pub(crate) timeline_hovered: bool,
+    pub(crate) timeline_scroll_lock_until: f64,
 }
 
 impl Default for View {
@@ -26,6 +28,8 @@ impl Default for View {
             drift: DriftView::default(),
             prev_global_keys: [false; 4],
             show_shortcuts: false,
+            timeline_hovered: false,
+            timeline_scroll_lock_until: 0.0,
         }
     }
 }
@@ -200,21 +204,23 @@ fn panel_frame(margin: egui::Margin) -> egui::Frame {
 }
 
 impl TasApp {
+    fn current_timeline_level(&self) -> Option<String> {
+        self.take
+            .level(self.conn.shared.as_ref().map(|s| s.state()))
+            .or_else(|| {
+                self.history
+                    .list
+                    .current_index()
+                    .and_then(|i| self.history.list.entries().get(i))
+                    .and_then(|entry| entry.level.clone())
+            })
+            .or_else(|| self.conn.last_resolved_level.clone())
+    }
+
     pub(crate) fn current_timer_anchor(&self) -> u32 {
-        let take_level = self
-            .take
-            .level(self.conn.shared.as_ref().map(|s| s.state()));
-        let timeline_level = take_level
-            .as_deref()
-            .or(self
-                .history
-                .list
-                .current_index()
-                .and_then(|i| self.history.list.entries().get(i))
-                .and_then(|entry| entry.level.as_deref()))
-            .or(self.conn.last_resolved_level.as_deref());
+        let timeline_level = self.current_timeline_level();
         self.conn.shared.as_ref().map_or(0, |s| {
-            timeline::game_timer_anchor(s.state(), timeline_level)
+            timeline::game_timer_anchor(s.state(), timeline_level.as_deref())
         })
     }
 
@@ -616,11 +622,13 @@ impl TasApp {
 
     pub(crate) fn show_left_panel(&mut self, ctx: &egui::Context) {
         if self.settings.show_config {
+            let max_left = (ctx.screen_rect().width() * 0.28).max(175.0);
             egui::SidePanel::left("config_panel")
                 .frame(panel_frame(egui::Margin::symmetric(10.0, 8.0)))
                 .resizable(true)
                 .default_width(205.0)
                 .min_width(175.0)
+                .max_width(max_left)
                 .show(ctx, |ui| {
                     if let Some(ref mut shared) = self.conn.shared {
                         egui::CollapsingHeader::new(egui::RichText::new("Debug Config").strong())
@@ -681,11 +689,13 @@ impl TasApp {
                 .unwrap_or(false);
             let hidden = history::rows_hidden(&self.history.list, in_menu, game_flag);
 
+            let max_right = (ctx.screen_rect().width() * 0.36).max(210.0);
             egui::SidePanel::right("history_panel")
                 .frame(panel_frame(egui::Margin::symmetric(10.0, 8.0)))
                 .resizable(true)
                 .default_width(if compact { 232.0 } else { 276.0 })
                 .min_width(210.0)
+                .max_width(max_right)
                 .show(ctx, |ui| {
                     let total = self.history.list.len();
                     let visible = history::visible_count(&self.history.list, in_menu, game_flag);
@@ -763,9 +773,13 @@ impl TasApp {
             ))
             .show(ctx, |ui| {
                 let max_w = ui.available_width();
+                let now_secs = ctx.input(|i| i.time);
+                let lock_scroll =
+                    self.view.timeline_hovered || now_secs < self.view.timeline_scroll_lock_until;
                 egui::ScrollArea::vertical()
                     .id_salt("central_scroll")
                     .auto_shrink([false, false])
+                    .enable_scrolling(!lock_scroll)
                     .show(ui, |ui| {
                         ui.set_max_width(max_w);
                         let arming_allowed = self.arming_allowed();
@@ -779,21 +793,7 @@ impl TasApp {
                         let allow_undo_step =
                             !history::rows_hidden(&self.history.list, in_menu, game_flag);
 
-                        let take_level = self
-                            .take
-                            .level(self.conn.shared.as_ref().map(|s| s.state()));
-                        let timeline_level = take_level
-                            .as_deref()
-                            .or(self
-                                .history
-                                .list
-                                .current_index()
-                                .and_then(|i| self.history.list.entries().get(i))
-                                .and_then(|entry| entry.level.as_deref()))
-                            .or(self.conn.last_resolved_level.as_deref());
-                        let timer_anchor = self.conn.shared.as_ref().map_or(0, |s| {
-                            timeline::game_timer_anchor(s.state(), timeline_level)
-                        });
+                        let timer_anchor = self.current_timer_anchor();
                         let cycle_running = self.transport.is_running();
                         let catchup_active = self.transport.resume_speed.is_some();
 
@@ -810,14 +810,7 @@ impl TasApp {
                                 TasMode::Play => {
                                     status::recorded_playback_tick(state, aligned_bases)
                                 }
-                                TasMode::Rec => recorded,
-                                TasMode::Off => {
-                                    if state.playback_pos > 0 {
-                                        status::recorded_playback_tick(state, aligned_bases)
-                                    } else {
-                                        recorded
-                                    }
-                                }
+                                TasMode::Rec | TasMode::Off => recorded,
                             };
                             let resume_speed = self.transport.resume_or_playback_speed();
                             let bar_frame = if compact {
@@ -859,9 +852,8 @@ impl TasApp {
                             self.apply_transport_action(cmd);
                         }
 
-                        let take_level = self
-                            .take
-                            .level(self.conn.shared.as_ref().map(|s| s.state()));
+                        let timeline_level = self.current_timeline_level();
+                        self.view.timeline_hovered = false;
                         if let Some(ref shared) = self.conn.shared {
                             ui.add_space(if compact { 6.0 } else { 8.0 });
 
@@ -893,19 +885,10 @@ impl TasApp {
                                 ui.add_space(if compact { 6.0 } else { 8.0 });
                             }
 
-                            let timeline_level = take_level
-                                .as_deref()
-                                .or(self
-                                    .history
-                                    .list
-                                    .current_index()
-                                    .and_then(|i| self.history.list.entries().get(i))
-                                    .and_then(|entry| entry.level.as_deref()))
-                                .or(self.conn.last_resolved_level.as_deref());
                             let tl_outcome = timeline::show(
                                 ui,
                                 state,
-                                timeline_level,
+                                timeline_level.as_deref(),
                                 &mut self.view.timeline,
                                 &mut self.view.continue_from_frame,
                                 &mut self.editor.timeline,
@@ -913,8 +896,13 @@ impl TasApp {
                                     watching_script: self.editor.script_watch.is_some(),
                                     compact,
                                     catchup_active: self.transport.resume_speed.is_some(),
+                                    aligned_bases,
                                 },
                             );
+                            self.view.timeline_hovered = tl_outcome.hovered;
+                            if tl_outcome.wheel_used {
+                                self.view.timeline_scroll_lock_until = now_secs + 0.25;
+                            }
                             if tl_outcome.continue_changed {
                                 self.view.continue_from_text =
                                     self.view.continue_from_frame.to_string();
@@ -930,7 +918,8 @@ impl TasApp {
                             if tl_outcome.open_text_script {
                                 let total = state.recorded_count;
                                 let events = input_script::runs_from_log(&state.input_log, total);
-                                let timer = timeline::game_timer_anchor(state, timeline_level);
+                                let timer =
+                                    timeline::game_timer_anchor(state, timeline_level.as_deref());
                                 let script = input_script::events_to_script(&events, timer);
                                 let path = script_watch::ScriptWatch::fresh_path();
                                 match std::fs::write(&path, &script) {

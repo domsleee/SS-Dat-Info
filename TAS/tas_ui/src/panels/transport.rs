@@ -153,33 +153,33 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
     let mut actions = Vec::new();
     let btn_h = if compact { 26.0 } else { 30.0 };
     let avail_w = ui.available_width();
-    let show_nudges =
-        !compact && !catchup_active && avail_w >= if show_inline_undo { 910.0 } else { 835.0 };
+    let show_nudges = !compact && avail_w >= 460.0;
+    let show_speed_label = avail_w >= 256.0;
     let from_w = if recorded == 0 {
         0.0
     } else if show_nudges {
-        292.0
+        336.0
     } else {
-        178.0
+        214.0
     };
-    let cont_w = if compact { 90.0 } else { 114.0 } + from_w;
-    let mode_w = if compact { 208.0 } else { 250.0 } + if show_inline_undo { 78.0 } else { 0.0 };
-    let short_catchup = catchup_active && avail_w < 385.0;
-    let catchup_pill_w = if !catchup_active {
-        0.0
-    } else if short_catchup {
-        112.0
-    } else {
-        180.0
-    };
-    let speed_w = 180.0 + catchup_pill_w;
-    let multi_row = avail_w < cont_w + mode_w + speed_w + 32.0;
+    let cont_btn_w = if compact { 82.0 } else { 126.0 };
+    let cont_w = cont_btn_w + if recorded > 0 { 6.0 + from_w } else { 0.0 };
+    let base_mode_w = if compact { 214.0 } else { 268.0 };
+    let undo_w = if show_inline_undo { 82.0 } else { 0.0 };
+    let mode_w = base_mode_w + undo_w;
+    let speed_w = if show_speed_label { 242.0 } else { 190.0 };
+    let multi_row = avail_w < cont_w + mode_w + speed_w + 36.0;
     let narrow_row = avail_w < mode_w + speed_w + 28.0;
+    let split_cont_row = recorded > 0 && avail_w < cont_w + 4.0;
+    let split_mode_undo = show_inline_undo && avail_w < mode_w + 4.0;
     let is_off = mode == TasMode::Off;
     let is_rec = mode == TasMode::Rec;
     let is_play = mode == TasMode::Play;
 
-    let mut render_cont_group = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+    let render_cont_button = |ui: &mut egui::Ui,
+                              continue_from: &mut u32,
+                              continue_from_text: &mut String,
+                              actions: &mut Vec<Action>| {
         let cont_refusal = arm_refusal(TasCommand::ArmContinue, mode, recorded, arming_allowed);
         let cont_enabled = cont_refusal.is_none();
         let cont_label = if compact {
@@ -234,116 +234,84 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
                 Err(reason) => actions.push(Action::Log(format!("CONT ignored: {reason}"))),
             }
         }
+    };
 
-        if recorded > 0 {
-            let parsed_now = parse_continue_frame(continue_from_text, recorded, timer_anchor);
-            let text_valid = parsed_now.is_some();
-            let typing_time = continue_from_text.contains(':') || continue_from_text.contains('.');
-            let outer_stroke = if !text_valid {
-                theme::ACCENT_ERR
-            } else {
-                theme::BORDER
-            };
-            let pill_inner_h = btn_h - 6.0;
-            egui::Frame::none()
-                .fill(theme::BG_WELL)
-                .stroke(egui::Stroke::new(1.0_f32, outer_stroke))
-                .rounding(egui::Rounding::same(6.0))
-                .inner_margin(egui::Margin::symmetric(7.0, 2.0))
-                .show(ui, |ui| {
-                    ui.set_height(pill_inner_h);
-                    ui.horizontal_centered(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.label(
-                            egui::RichText::new("From")
-                                .size(11.0)
-                                .color(theme::TEXT_SECONDARY),
-                        );
+    let render_from_pill = |ui: &mut egui::Ui,
+                            continue_from: &mut u32,
+                            continue_from_text: &mut String| {
+        if recorded == 0 {
+            return;
+        }
+        let parsed_now = parse_continue_frame(continue_from_text, recorded, timer_anchor);
+        let text_valid = parsed_now.is_some();
+        let typing_time = continue_from_text.contains(':') || continue_from_text.contains('.');
+        let outer_stroke = if !text_valid {
+            theme::ACCENT_ERR
+        } else {
+            theme::BORDER
+        };
+        let pill_inner_h = btn_h - 6.0;
+        egui::Frame::none()
+            .fill(theme::BG_WELL)
+            .stroke(egui::Stroke::new(1.0_f32, outer_stroke))
+            .rounding(egui::Rounding::same(6.0))
+            .inner_margin(egui::Margin::symmetric(7.0, 2.0))
+            .show(ui, |ui| {
+                ui.set_height(pill_inner_h);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.label(
+                        egui::RichText::new("From")
+                            .size(11.0)
+                            .color(theme::TEXT_SECONDARY),
+                    );
 
-                        let field_id = ui.id().with("transport_from_input");
-                        let focused = ui.memory(|m| m.has_focus(field_id));
-                        let input_stroke = if !text_valid {
-                            theme::ACCENT_ERR
-                        } else if focused {
-                            theme::ACCENT_CONT
+                    let field_id = ui.id().with("transport_from_input");
+                    let focused = ui.memory(|m| m.has_focus(field_id));
+                    let input_stroke = if !text_valid {
+                        theme::ACCENT_ERR
+                    } else if focused {
+                        theme::ACCENT_CONT
+                    } else {
+                        theme::BORDER
+                    };
+                    let response = egui::Frame::none()
+                        .fill(theme::BG_WINDOW)
+                        .stroke(egui::Stroke::new(1.0_f32, input_stroke))
+                        .rounding(egui::Rounding::same(4.0))
+                        .inner_margin(egui::Margin::symmetric(5.0, 2.0))
+                        .show(ui, |ui| {
+                            let mut edit = egui::TextEdit::singleline(continue_from_text)
+                                .id(field_id)
+                                .hint_text("tick / 0:15.45")
+                                .font(egui::FontId::monospace(12.0))
+                                .horizontal_align(egui::Align::Center)
+                                .desired_width(56.0)
+                                .margin(egui::Margin::ZERO)
+                                .frame(false);
+                            if !text_valid {
+                                edit = edit.text_color(theme::CHIP_RED_FG);
+                            }
+                            ui.add(edit)
+                        })
+                        .inner
+                        .on_hover_text(if catchup_active {
+                            "Frame or race time (e.g. 2200 or 0:15.45) for the NEXT CONT"
                         } else {
-                            theme::BORDER
-                        };
-                        let response = egui::Frame::none()
-                            .fill(theme::BG_WINDOW)
-                            .stroke(egui::Stroke::new(1.0_f32, input_stroke))
-                            .rounding(egui::Rounding::same(4.0))
-                            .inner_margin(egui::Margin::symmetric(5.0, 2.0))
-                            .show(ui, |ui| {
-                                let mut edit = egui::TextEdit::singleline(continue_from_text)
-                                    .id(field_id)
-                                    .hint_text("tick / 0:15.45")
-                                    .font(egui::FontId::monospace(12.0))
-                                    .horizontal_align(egui::Align::Center)
-                                    .desired_width(56.0)
-                                    .margin(egui::Margin::ZERO)
-                                    .frame(false);
-                                if !text_valid {
-                                    edit = edit.text_color(theme::CHIP_RED_FG);
-                                }
-                                ui.add(edit)
-                            })
-                            .inner
-                            .on_hover_text(if catchup_active {
-                                "Frame or race time (e.g. 2200 or 0:15.45) for the NEXT CONT"
-                            } else {
-                                "Enter a frame (2200) or race time (0:15.45, 15.45, -0:01.50) · Up/Down to nudge (Shift ×10)"
-                            });
-                        crate::probe::tag(&response, "transport.from");
-                        if response.has_focus() {
-                            let (enter, up, down, shift, ctrl) = ui.input(|i| {
-                                (
-                                    i.key_pressed(egui::Key::Enter),
-                                    i.key_pressed(egui::Key::ArrowUp),
-                                    i.key_pressed(egui::Key::ArrowDown),
-                                    i.modifiers.shift,
-                                    i.modifiers.ctrl,
-                                )
-                            });
-                            if enter {
-                                let _ = resolve_continue_frame(
-                                    continue_from_text,
-                                    continue_from,
-                                    recorded,
-                                    timer_anchor,
-                                );
-                            }
-                            let step = if ctrl {
-                                100i64
-                            } else if shift {
-                                10i64
-                            } else {
-                                1i64
-                            };
-                            let delta = if up {
-                                step
-                            } else if down {
-                                -step
-                            } else {
-                                0
-                            };
-                            if delta != 0 {
-                                let base =
-                                    parse_continue_frame(continue_from_text, recorded, timer_anchor)
-                                        .unwrap_or(*continue_from);
-                                let next = (base as i64 + delta).clamp(0, recorded as i64) as u32;
-                                *continue_from = next;
-                                *continue_from_text = next.to_string();
-                            }
-                        }
-                        if response.changed() {
-                            if let Some(parsed) =
-                                parse_continue_frame(continue_from_text, recorded, timer_anchor)
-                            {
-                                *continue_from = parsed;
-                            }
-                        }
-                        if response.lost_focus() {
+                            "Enter a frame (2200) or race time (0:15.45, 15.45, -0:01.50) · Up/Down to nudge (Shift ×10, Ctrl ×100)"
+                        });
+                    crate::probe::tag(&response, "transport.from");
+                    if response.has_focus() {
+                        let (enter, up, down, shift, ctrl) = ui.input(|i| {
+                            (
+                                i.key_pressed(egui::Key::Enter),
+                                i.key_pressed(egui::Key::ArrowUp),
+                                i.key_pressed(egui::Key::ArrowDown),
+                                i.modifiers.shift,
+                                i.modifiers.ctrl,
+                            )
+                        });
+                        if enter {
                             let _ = resolve_continue_frame(
                                 continue_from_text,
                                 continue_from,
@@ -351,202 +319,287 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
                                 timer_anchor,
                             );
                         }
-
-                        let raw_val = continue_from_text.trim().parse::<u32>().ok();
-                        let (sub_text, sub_color) = if !text_valid {
-                            ("invalid".to_string(), theme::CHIP_RED_FG)
-                        } else if typing_time {
-                            (format!("{}t", parsed_now.unwrap_or(*continue_from)), theme::CHIP_BLUE_FG)
-                        } else if raw_val.is_some_and(|v| v > recorded) {
-                            (format!("\u{2192}{recorded}"), theme::ACCENT_WARN)
+                        let step = if ctrl {
+                            100i64
+                        } else if shift {
+                            10i64
                         } else {
-                            (
-                                format_game_time(*continue_from, timer_anchor),
-                                theme::TEXT_SECONDARY,
-                            )
+                            1i64
                         };
-                        let time_resp = ui
-                            .add(
-                                egui::Label::new(
-                                    egui::RichText::new(sub_text)
-                                        .size(11.0)
-                                        .color(sub_color)
-                                        .monospace(),
-                                )
-                                .sense(egui::Sense::click()),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::Text)
-                            .on_hover_text("Click to type a race time (e.g. 0:15.45 or 15.45)");
-                        if time_resp.clicked() {
-                            let formatted = format_game_time(*continue_from, timer_anchor);
-                            let char_len = formatted.chars().count();
-                            *continue_from_text = formatted;
-                            ui.memory_mut(|m| m.request_focus(field_id));
-                            if let Some(mut state) =
-                                egui::TextEdit::load_state(ui.ctx(), field_id)
-                            {
-                                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                                    egui::text::CCursor::new(0),
-                                    egui::text::CCursor::new(char_len),
-                                )));
-                                state.store(ui.ctx(), field_id);
-                            }
-                        }
-
-                        if show_nudges {
-                            ui.scope(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
-                                let shift_held = ui.input(|i| i.modifiers.shift);
-                                for (label, delta) in
-                                    [("-10", -10i64), ("-1", -1), ("+1", 1), ("+10", 10)]
-                                {
-                                    let step = if shift_held { delta * 10 } else { delta };
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                egui::RichText::new(label)
-                                                    .size(10.0)
-                                                    .monospace()
-                                                    .color(theme::TEXT_SECONDARY),
-                                            )
-                                            .fill(theme::BG_PANEL)
-                                            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                                            .min_size(egui::vec2(18.0, 20.0)),
-                                        )
-                                        .on_hover_text(format!(
-                                            "Shift From by {label} tick(s) (hold Shift for ×10)"
-                                        ))
-                                        .clicked()
-                                    {
-                                        let next = (*continue_from as i64 + step)
-                                            .clamp(0, recorded as i64)
-                                            as u32;
-                                        *continue_from = next;
-                                        *continue_from_text = next.to_string();
-                                    }
-                                }
-                            });
-                        }
-
-                        let snap_target = current_tick.min(recorded);
-                        let (snap_label, snap_hover) = if mode == TasMode::Off {
-                            (
-                                "End",
-                                format!("Set From to end of recording ({snap_target}t)"),
-                            )
+                        let delta = if up {
+                            step
+                        } else if down {
+                            -step
                         } else {
-                            (
-                                "Now",
-                                format!("Set From to current playback tick ({snap_target}t)"),
-                            )
+                            0
                         };
-                        ui.scope(|ui| {
-                            ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new(snap_label)
+                        if delta != 0 {
+                            let base =
+                                parse_continue_frame(continue_from_text, recorded, timer_anchor)
+                                    .unwrap_or(*continue_from);
+                            let next = (base as i64 + delta).clamp(0, recorded as i64) as u32;
+                            *continue_from = next;
+                            *continue_from_text = next.to_string();
+                        }
+                    }
+                    if response.changed() {
+                        if let Some(parsed) =
+                            parse_continue_frame(continue_from_text, recorded, timer_anchor)
+                        {
+                            *continue_from = parsed;
+                        }
+                    }
+                    if response.lost_focus() {
+                        let _ = resolve_continue_frame(
+                            continue_from_text,
+                            continue_from,
+                            recorded,
+                            timer_anchor,
+                        );
+                    }
+
+                    let raw_val = (!continue_from_text.trim().starts_with('+'))
+                        .then(|| continue_from_text.trim().parse::<u32>().ok())
+                        .flatten();
+                    let (sub_text, sub_color) = if !text_valid {
+                        ("invalid".to_string(), theme::CHIP_RED_FG)
+                    } else if typing_time {
+                        (
+                            format!("{}t", parsed_now.unwrap_or(*continue_from)),
+                            theme::CHIP_BLUE_FG,
+                        )
+                    } else if raw_val.is_some_and(|v| v > recorded) {
+                        (format!("\u{2192}{recorded}"), theme::ACCENT_WARN)
+                    } else {
+                        (
+                            format_game_time(*continue_from, timer_anchor),
+                            theme::TEXT_SECONDARY,
+                        )
+                    };
+                    let time_resp = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(54.0, pill_inner_h),
+                            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                            |ui| {
+                                ui.set_min_width(54.0);
+                                ui.set_max_width(54.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(sub_text)
                                             .size(11.0)
-                                            .color(theme::TEXT_PRIMARY),
+                                            .color(sub_color)
+                                            .monospace(),
                                     )
-                                    .fill(theme::BG_PANEL)
-                                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-                                    .min_size(egui::vec2(0.0, 20.0)),
+                                    .sense(egui::Sense::click()),
                                 )
-                                .on_hover_text(snap_hover)
-                                .clicked()
+                            },
+                        )
+                        .inner
+                        .on_hover_cursor(egui::CursorIcon::Text)
+                        .on_hover_text("Click to type a race time (e.g. 0:15.45 or 15.45)");
+                    if time_resp.clicked() {
+                        let formatted = format_game_time(*continue_from, timer_anchor);
+                        let char_len = formatted.chars().count();
+                        *continue_from_text = formatted;
+                        ui.memory_mut(|m| m.request_focus(field_id));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field_id) {
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(char_len),
+                            )));
+                            state.store(ui.ctx(), field_id);
+                        }
+                    }
+
+                    if show_nudges {
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
+                            let shift_held = ui.input(|i| i.modifiers.shift);
+                            for (label, delta) in
+                                [("-10", -10i64), ("-1", -1), ("+1", 1), ("+10", 10)]
                             {
-                                *continue_from = snap_target;
-                                *continue_from_text = snap_target.to_string();
+                                let step = if shift_held { delta * 10 } else { delta };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(label)
+                                                .size(10.0)
+                                                .monospace()
+                                                .color(theme::TEXT_SECONDARY),
+                                        )
+                                        .fill(theme::BG_PANEL)
+                                        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                                        .min_size(egui::vec2(18.0, 20.0)),
+                                    )
+                                    .on_hover_text(format!(
+                                        "Shift From by {label} tick(s) (hold Shift for ×10)"
+                                    ))
+                                    .clicked()
+                                {
+                                    let next = (*continue_from as i64 + step)
+                                        .clamp(0, recorded as i64)
+                                        as u32;
+                                    *continue_from = next;
+                                    *continue_from_text = next.to_string();
+                                }
                             }
                         });
+                    }
+
+                    let snap_target = current_tick.min(recorded);
+                    let (snap_label, snap_hover) = if mode == TasMode::Off {
+                        (
+                            "End",
+                            format!("Set From to end of recording ({snap_target}t)"),
+                        )
+                    } else {
+                        (
+                            "Now",
+                            format!("Set From to current playback tick ({snap_target}t)"),
+                        )
+                    };
+                    ui.scope(|ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
+                        let snap = ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(snap_label)
+                                        .size(11.0)
+                                        .color(theme::TEXT_PRIMARY),
+                                )
+                                .fill(theme::BG_PANEL)
+                                .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                                .min_size(egui::vec2(34.0, 20.0)),
+                            )
+                            .on_hover_text(snap_hover);
+                        crate::probe::tag(&snap, "transport.snap");
+                        if snap.clicked() {
+                            *continue_from = snap_target;
+                            *continue_from_text = snap_target.to_string();
+                        }
                     });
                 });
+            });
+    };
+
+    let render_undo_group = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+        let (undo_clicked, redo_clicked) = undo_redo_buttons(
+            ui,
+            history,
+            allow_undo_step,
+            if compact { 26.0 } else { 30.0 },
+        );
+        if undo_clicked {
+            actions.push(Action::Undo);
+        }
+        if redo_clicked {
+            actions.push(Action::Redo);
         }
     };
 
-    let render_transport_buttons = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
-        let play_refusal = arm_refusal(TasCommand::ArmPlay, mode, recorded, arming_allowed);
-        let play = mode_button(
-            ui,
-            "\u{25B6} Play",
-            "F10",
-            is_play && !catchup_active,
-            theme::ACCENT_PLAY,
-            play_refusal.is_none(),
-            compact,
-        )
-        .on_disabled_hover_text(play_refusal.unwrap_or("Unavailable"))
-        .on_hover_text("Play the current take from the start (F10)");
-        crate::probe::tag(&play, "transport.play");
-        if play.clicked() {
-            actions.push(Action::RestartThen(TasCommand::ArmPlay));
-        }
-
-        let rec_refusal = arm_refusal(TasCommand::ArmRec, mode, recorded, arming_allowed);
-        let rec_enabled = rec_refusal.is_none();
-        let rec_label = if compact {
-            "\u{23FA} Rec"
-        } else {
-            "\u{23FA} New"
-        };
-        let rec = mode_button(
-            ui,
-            rec_label,
-            "F9",
-            is_rec,
-            theme::ACCENT_REC,
-            rec_enabled,
-            compact,
-        )
-        .on_disabled_hover_text(rec_refusal.unwrap_or("Unavailable"))
-        .on_hover_text("Record a fresh take from the start (F9)");
-        crate::probe::tag(&rec, "transport.rec");
-        if rec.clicked() {
-            actions.push(Action::RestartThen(TasCommand::ArmRec));
-        }
-
-        let stop = mode_button(
-            ui,
-            "\u{23F9} Stop",
-            "F11",
-            false,
-            theme::ACCENT_OFF,
-            !is_off || cycle_running,
-            compact,
-        )
-        .on_hover_text("Stop recording or playback (F11 / Space)");
-        crate::probe::tag(&stop, "transport.stop");
-        if stop.clicked() {
-            actions.push(Action::Send(TasCommand::Stop));
-        }
-
-        if show_inline_undo {
-            vertical_rule(ui, btn_h - 6.0);
-            let (undo_clicked, redo_clicked) = undo_redo_buttons(
+    let render_transport_buttons =
+        |ui: &mut egui::Ui, actions: &mut Vec<Action>, include_undo: bool| {
+            let play_refusal = arm_refusal(TasCommand::ArmPlay, mode, recorded, arming_allowed);
+            let play = mode_button(
                 ui,
-                history,
-                allow_undo_step,
-                if compact { 26.0 } else { 30.0 },
-            );
-            if undo_clicked {
-                actions.push(Action::Undo);
+                "\u{25B6} Play",
+                "F10",
+                is_play && !catchup_active,
+                theme::ACCENT_PLAY,
+                play_refusal.is_none(),
+                compact,
+            )
+            .on_disabled_hover_text(play_refusal.unwrap_or("Unavailable"))
+            .on_hover_text("Play the current take from the start (F10)");
+            crate::probe::tag(&play, "transport.play");
+            if play.clicked() {
+                actions.push(Action::RestartThen(TasCommand::ArmPlay));
             }
-            if redo_clicked {
-                actions.push(Action::Redo);
+
+            let rec_refusal = arm_refusal(TasCommand::ArmRec, mode, recorded, arming_allowed);
+            let rec_enabled = rec_refusal.is_none();
+            let rec_label = if compact {
+                "\u{23FA} Rec"
+            } else {
+                "\u{23FA} New"
+            };
+            let rec = mode_button(
+                ui,
+                rec_label,
+                "F9",
+                is_rec,
+                theme::ACCENT_REC,
+                rec_enabled,
+                compact,
+            )
+            .on_disabled_hover_text(rec_refusal.unwrap_or("Unavailable"))
+            .on_hover_text("Record a fresh take from the start (F9)");
+            crate::probe::tag(&rec, "transport.rec");
+            if rec.clicked() {
+                actions.push(Action::RestartThen(TasCommand::ArmRec));
             }
-        }
-    };
+
+            let stop = mode_button(
+                ui,
+                "\u{23F9} Stop",
+                "F11",
+                false,
+                theme::ACCENT_OFF,
+                !is_off || cycle_running,
+                compact,
+            )
+            .on_hover_text("Stop recording or playback (F11 / Space)");
+            crate::probe::tag(&stop, "transport.stop");
+            if stop.clicked() {
+                actions.push(Action::Send(TasCommand::Stop));
+            }
+
+            if include_undo {
+                vertical_rule(ui, btn_h - 6.0);
+                render_undo_group(ui, actions);
+            }
+        };
 
     let mut render_speed_group = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
-        if catchup_active {
-            let text = if short_catchup {
-                format!("×{} resume:", cont_catchup_speed)
-            } else {
-                format!("×{} catch-up · resume:", cont_catchup_speed)
-            };
-            theme::pill(ui, text, theme::CHIP_AMBER_BG, theme::CHIP_AMBER_FG, 11.0);
+        if show_speed_label {
+            let label_resp = ui.allocate_ui_with_layout(
+                egui::vec2(48.0, btn_h - 6.0),
+                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                |ui| {
+                    ui.set_min_width(48.0);
+                    ui.set_max_width(48.0);
+                    if catchup_active {
+                        egui::Frame::none()
+                            .fill(theme::CHIP_AMBER_BG)
+                            .rounding(egui::Rounding::same(4.0))
+                            .inner_margin(egui::Margin::symmetric(0.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.centered_and_justified(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Resume")
+                                            .size(10.0)
+                                            .strong()
+                                            .color(theme::CHIP_AMBER_FG),
+                                    );
+                                });
+                            })
+                            .response
+                    } else {
+                        ui.label(
+                            egui::RichText::new("Speed")
+                                .size(10.5)
+                                .color(theme::TEXT_MUTED),
+                        )
+                    }
+                },
+            );
+            if catchup_active {
+                label_resp.response.on_hover_text(format!(
+                    "Catching up at ×{} — choose the speed to resume recording at",
+                    cont_catchup_speed
+                ));
+            }
         }
 
         let selected = if catchup_active {
@@ -554,9 +607,14 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
         } else {
             *playback_speed
         };
+        let speed_stroke = if catchup_active {
+            theme::ACCENT_WARN
+        } else {
+            theme::BORDER_SUBTLE
+        };
         egui::Frame::none()
             .fill(theme::BG_PANEL)
-            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+            .stroke(egui::Stroke::new(1.0_f32, speed_stroke))
             .rounding(egui::Rounding::same(6.0))
             .inner_margin(egui::Margin::same(2.0))
             .show(ui, |ui| {
@@ -577,14 +635,33 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
                         .rounding(egui::Rounding::same(4.0));
                         if is_sel {
                             btn = btn
-                                .fill(theme::CHIP_BLUE_BG)
-                                .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT_CONT));
+                                .fill(if catchup_active {
+                                    theme::CHIP_AMBER_BG
+                                } else {
+                                    theme::CHIP_BLUE_BG
+                                })
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    if catchup_active {
+                                        theme::ACCENT_WARN
+                                    } else {
+                                        theme::ACCENT_CONT
+                                    },
+                                ));
                         } else {
                             btn = btn
                                 .fill(egui::Color32::TRANSPARENT)
                                 .stroke(egui::Stroke::NONE);
                         }
-                        if ui.add(btn).clicked() {
+                        let resp = ui.add(btn).on_hover_text(if catchup_active {
+                            format!(
+                                "Resume recording at {spd}× after ×{} catch-up",
+                                cont_catchup_speed
+                            )
+                        } else {
+                            format!("Playback speed {spd}×")
+                        });
+                        if resp.clicked() {
                             if catchup_active {
                                 actions.push(Action::SetResumeSpeed(spd));
                             } else {
@@ -602,31 +679,49 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
         if !multi_row {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                render_cont_group(ui, &mut actions);
+                render_cont_button(ui, continue_from, continue_from_text, &mut actions);
+                render_from_pill(ui, continue_from, continue_from_text);
                 vertical_rule(ui, btn_h - 6.0);
-                render_transport_buttons(ui, &mut actions);
+                render_transport_buttons(ui, &mut actions, show_inline_undo);
                 vertical_rule(ui, btn_h - 6.0);
                 render_speed_group(ui, &mut actions);
             });
         } else if !narrow_row {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                render_cont_group(ui, &mut actions);
+                render_cont_button(ui, continue_from, continue_from_text, &mut actions);
+                render_from_pill(ui, continue_from, continue_from_text);
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                render_transport_buttons(ui, &mut actions);
+                render_transport_buttons(ui, &mut actions, show_inline_undo);
                 vertical_rule(ui, btn_h - 6.0);
                 render_speed_group(ui, &mut actions);
             });
         } else {
+            if split_cont_row {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    render_cont_button(ui, continue_from, continue_from_text, &mut actions);
+                    if split_mode_undo {
+                        vertical_rule(ui, btn_h - 6.0);
+                        render_undo_group(ui, &mut actions);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    render_from_pill(ui, continue_from, continue_from_text);
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    render_cont_button(ui, continue_from, continue_from_text, &mut actions);
+                    render_from_pill(ui, continue_from, continue_from_text);
+                });
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                render_cont_group(ui, &mut actions);
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                render_transport_buttons(ui, &mut actions);
+                render_transport_buttons(ui, &mut actions, show_inline_undo && !split_mode_undo);
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -737,17 +832,20 @@ fn parse_time_offset_ticks(text: &str) -> Option<i64> {
     if body.contains(':') && secs >= 60 {
         return None;
     }
+    let ticks_per_sec = crate::recording::TAS_TICKS_PER_SECOND as i64;
     let total = minutes
-        .checked_mul(6000)?
-        .checked_add(secs.checked_mul(100)?)?
+        .checked_mul(60 * ticks_per_sec)?
+        .checked_add(secs.checked_mul(ticks_per_sec)?)?
         .checked_add(cs)?;
     Some(if neg { -total } else { total })
 }
 
 pub(crate) fn parse_continue_frame(text: &str, recorded: u32, timer_anchor: u32) -> Option<u32> {
     let trimmed = text.trim();
-    if let Ok(v) = trimmed.parse::<u32>() {
-        return Some(if recorded > 0 { v.min(recorded) } else { 0 });
+    if !trimmed.starts_with('+') {
+        if let Ok(v) = trimmed.parse::<u32>() {
+            return Some(if recorded > 0 { v.min(recorded) } else { 0 });
+        }
     }
     let offset = parse_time_offset_ticks(trimmed)?;
     let frame = (timer_anchor as i64).checked_add(offset)?;
@@ -840,7 +938,9 @@ mod tests {
             );
             assert_eq!(from, want);
         }
-        for bad in ["", "-5", "0:60.00", "0:15.123", "1:2:3", "0:", ":15", "abc"] {
+        for bad in [
+            "", "+5", "-5", "+0:05", "0:60.00", "0:15.123", "1:2:3", "0:", ":15", "abc",
+        ] {
             let mut text = bad.to_string();
             let prev = from;
             assert!(
@@ -859,23 +959,104 @@ mod tests {
         use tas_shared::TasMode;
 
         for (width, compact) in [
+            (244.0_f32, true),
+            (280.0_f32, true),
+            (320.0_f32, true),
             (400.0_f32, true),
             (465.0_f32, true),
             (550.0_f32, true),
             (765.0_f32, false),
             (856.0_f32, false),
             (950.0_f32, false),
+            (1020.0_f32, false),
+            (1180.0_f32, false),
         ] {
-            for catchup_active in [false, true] {
-                for show_inline_undo in [false, true] {
+            for use_theme in [false, true] {
+                for catchup_active in [false, true] {
+                    for show_inline_undo in [false, true] {
+                        let ctx = egui::Context::default();
+                        if use_theme {
+                            crate::theme::apply_visuals(&ctx);
+                        }
+                        let history = RecordingHistory::new(8);
+                        let mut from = 2200;
+                        let mut from_text = "2200".to_string();
+                        let mut speed = 1.0_f32;
+                        let mut used_max_x = 0.0_f32;
+                        let mut avail_max_x = 0.0_f32;
+                        let _ = ctx.run(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(width, 200.0),
+                                )),
+                                ..Default::default()
+                            },
+                            |ctx| {
+                                egui::CentralPanel::default()
+                                    .frame(egui::Frame::none())
+                                    .show(ctx, |ui| {
+                                        avail_max_x = ui.max_rect().right();
+                                        let _ = show(
+                                            ui,
+                                            TransportProps {
+                                                mode: TasMode::Play,
+                                                recorded: 4696,
+                                                current_tick: 1200,
+                                                timer_anchor: 300,
+                                                continue_from: &mut from,
+                                                continue_from_text: &mut from_text,
+                                                playback_speed: &mut speed,
+                                                cont_catchup_speed: 256.0,
+                                                history: &history,
+                                                catchup_active,
+                                                cycle_running: catchup_active,
+                                                resume_speed: 1.0,
+                                                arming_allowed: true,
+                                                show_inline_undo,
+                                                allow_undo_step: true,
+                                                compact,
+                                            },
+                                        );
+                                        used_max_x = ui.min_rect().right();
+                                    });
+                            },
+                        );
+                        assert!(
+                            used_max_x <= avail_max_x + 1.0,
+                            "width {width} (theme={use_theme}, compact={compact}, catchup={catchup_active}, undo={show_inline_undo}) overflowed: used {used_max_x} > avail {avail_max_x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn toggling_catchup_never_shifts_transport_buttons() {
+        use super::{show, TransportProps};
+        use crate::recording::RecordingHistory;
+        use eframe::egui;
+        use tas_shared::TasMode;
+
+        for (width, compact) in [
+            (400.0_f32, true),
+            (550.0_f32, true),
+            (765.0_f32, false),
+            (860.0_f32, false),
+            (980.0_f32, false),
+            (1180.0_f32, false),
+        ] {
+            for show_inline_undo in [false, true] {
+                let measure = |catchup_active: bool| {
                     let ctx = egui::Context::default();
                     crate::theme::apply_visuals(&ctx);
                     let history = RecordingHistory::new(8);
                     let mut from = 2200;
                     let mut from_text = "2200".to_string();
                     let mut speed = 1.0_f32;
-                    let mut used_max_x = 0.0_f32;
-                    let mut avail_max_x = 0.0_f32;
+                    let mut total_h = 0.0_f32;
+                    crate::probe::clear();
                     let _ = ctx.run(
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
@@ -888,7 +1069,6 @@ mod tests {
                             egui::CentralPanel::default()
                                 .frame(egui::Frame::none())
                                 .show(ctx, |ui| {
-                                    avail_max_x = ui.max_rect().right();
                                     let _ = show(
                                         ui,
                                         TransportProps {
@@ -910,13 +1090,35 @@ mod tests {
                                             compact,
                                         },
                                     );
-                                    used_max_x = ui.min_rect().right();
+                                    total_h = ui.min_rect().height();
                                 });
                         },
                     );
+                    (
+                        total_h,
+                        crate::probe::rect("transport.cont").unwrap(),
+                        crate::probe::rect("transport.play").unwrap(),
+                        crate::probe::rect("transport.rec").unwrap(),
+                        crate::probe::rect("transport.stop").unwrap(),
+                    )
+                };
+                let (h0, c0, p0, r0, s0) = measure(false);
+                let (h1, c1, p1, r1, s1) = measure(true);
+                assert!(
+                    (h0 - h1).abs() <= 0.5,
+                    "width {width} (undo={show_inline_undo}) height shifted {h0} -> {h1}"
+                );
+                for (name, a, b) in [
+                    ("cont", c0, c1),
+                    ("play", p0, p1),
+                    ("rec", r0, r1),
+                    ("stop", s0, s1),
+                ] {
                     assert!(
-                        used_max_x <= avail_max_x + 1.0,
-                        "width {width} (compact={compact}, catchup={catchup_active}, undo={show_inline_undo}) overflowed: used {used_max_x} > avail {avail_max_x}"
+                        (a.min.x - b.min.x).abs() <= 0.5 && (a.min.y - b.min.y).abs() <= 0.5,
+                        "width {width} (undo={show_inline_undo}) {name} moved from {:?} to {:?}",
+                        a.min,
+                        b.min
                     );
                 }
             }

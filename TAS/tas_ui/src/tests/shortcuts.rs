@@ -247,18 +247,42 @@ fn shortcuts_follow_the_button_rule() {
 #[test]
 fn undo_and_redo_shortcuts_are_blocked_in_main_menu_without_live_level() {
     let mut app = idle_in_level_app(10);
-    let state = app.conn.shared.as_ref().unwrap().state();
-    let snap = crate::recording::RecordingSnapshot::from_state(state);
-    app.history.list.push_snapshot_data(snap, "FE run");
-    app.history.list.clear_selection();
+    app.history.list.set_live_level(Some("FE"));
+    app.history
+        .list
+        .push_snapshot(app.conn.shared.as_ref().unwrap().state(), "FE run 1");
+    app.conn.shared.as_mut().unwrap().state_mut().recorded_count = 20;
+    app.history
+        .list
+        .push_snapshot(app.conn.shared.as_ref().unwrap().state(), "FE run 2");
+    app.conn.shared.as_mut().unwrap().state_mut().recorded_count = 30;
+    app.history
+        .list
+        .push_snapshot(app.conn.shared.as_ref().unwrap().state(), "FE run 3");
+    let _ = app.history.list.undo();
+    app.history.list.clear_live_identity();
+    assert!(app.history.list.undo_depth() > 0);
+    assert!(app.history.list.redo_depth() > 0);
+
     app.conn.shared.as_mut().unwrap().state_mut().recorded_count = 0;
     app.conn.shared.as_mut().unwrap().state_mut().game_in_game = 0;
     app.conn.cycle_advance_at = std::time::Instant::now() - std::time::Duration::from_secs(5);
 
     app.apply_transport_action(transport::Action::Undo);
+    app.apply_transport_action(transport::Action::Redo);
     assert_eq!(
         app.conn.shared.as_ref().unwrap().state().recorded_count,
         0,
-        "Ctrl+Z in Main Menu must not restore a track snapshot into the live buffer"
+        "Ctrl+Z/Ctrl+Y in Main Menu must not restore a track snapshot into the live buffer"
+    );
+
+    let mut rec_app = idle_in_level_app(50);
+    rec_app.history.list.enter_resolving();
+    rec_app.conn.shared.as_mut().unwrap().state_mut().mode = TasMode::Rec as u32;
+    rec_app.apply_transport_action(transport::Action::Undo);
+    rec_app.apply_transport_action(transport::Action::Redo);
+    assert!(
+        rec_app.conn.shared.as_ref().unwrap().command_idle(),
+        "Ctrl+Z/Ctrl+Y while level is resolving must not stop an active recording"
     );
 }

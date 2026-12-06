@@ -420,12 +420,6 @@ impl TasApp {
 
     pub(crate) fn run_buffer_operation(&mut self, op: BufferOperation) {
         if matches!(op, BufferOperation::Undo | BufferOperation::Redo) {
-            let recording_active = self.session.active.is_some()
-                || self
-                    .conn
-                    .shared
-                    .as_ref()
-                    .is_some_and(|s| s.mode_volatile() == TasMode::Rec as u32);
             let game_in_game = self
                 .conn
                 .shared
@@ -437,12 +431,21 @@ impl TasApp {
                 !self.arming_allowed(),
                 game_in_game,
             );
+            if menu_hidden {
+                return;
+            }
+            let recording_active = self.session.active.is_some()
+                || self
+                    .conn
+                    .shared
+                    .as_ref()
+                    .is_some_and(|s| s.mode_volatile() == TasMode::Rec as u32);
             let nothing_to_step = match op {
                 BufferOperation::Undo => self.history.list.undo_depth() == 0,
                 BufferOperation::Redo => self.history.list.redo_depth() == 0,
                 _ => false,
             };
-            if !recording_active && (menu_hidden || nothing_to_step) {
+            if !recording_active && nothing_to_step {
                 return;
             }
         }
@@ -573,18 +576,27 @@ impl TasApp {
         self.sync_frame_state();
         self.track_mode_transitions();
 
-        let mut shortcut_actions = self.handle_shortcuts(ctx);
-        shortcut_actions.extend(self.poll_global_shortcuts());
+        let had_keyboard_focus = ctx.wants_keyboard_input();
 
         self.show_menu_bar(ctx);
         self.show_game_exit_banner(ctx);
         self.show_log_panel(ctx);
         if self.show_connection_error(ctx) {
+            let mut shortcut_actions = self.handle_shortcuts_with_focus(ctx, had_keyboard_focus);
+            shortcut_actions.extend(self.poll_global_shortcuts());
+            for cmd in shortcut_actions {
+                self.apply_transport_action(cmd);
+            }
             return;
         }
 
         let connected = self.conn.shared.is_some();
         if !connected {
+            let mut shortcut_actions = self.handle_shortcuts_with_focus(ctx, had_keyboard_focus);
+            shortcut_actions.extend(self.poll_global_shortcuts());
+            for cmd in shortcut_actions {
+                self.apply_transport_action(cmd);
+            }
             return;
         }
 
@@ -597,11 +609,19 @@ impl TasApp {
 
         self.step_cycle(ctx);
 
+        self.show_central_panel(ctx);
+        self.apply_pending_input_edit();
+
+        let prev_panels = (self.settings.show_history, self.settings.show_log);
+        let mut shortcut_actions = self.handle_shortcuts_with_focus(ctx, had_keyboard_focus);
+        shortcut_actions.extend(self.poll_global_shortcuts());
         for cmd in shortcut_actions {
             self.apply_transport_action(cmd);
         }
+        if (self.settings.show_history, self.settings.show_log) != prev_panels {
+            ctx.request_repaint();
+        }
 
-        self.show_central_panel(ctx);
         self.assert_playback_speed();
         self.scan_drift();
 
