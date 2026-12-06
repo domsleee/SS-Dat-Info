@@ -38,19 +38,21 @@ inline const char* Name(uint32_t id) {
     }
 }
 
-inline void Refresh(TasSharedState* s) {
+inline bool Refresh(TasSharedState* s) {
     static uint32_t lastRenderer = 0xFFFFFFFFu;
     static uint32_t lastCw = 0xFFFFFFFFu;
     const uint32_t id = Detect(true);
     s->renderer_id = id;
     const uint32_t cw = s->fpu_control_word;
-    if (cw == 0) return;
-    if (id == lastRenderer && cw == lastCw) return;
-    lastRenderer = id;
-    lastCw = cw;
-    const uint32_t pc = (cw >> 8) & 3;
-    Log(std::format("Renderer: {} (srDD id {}), game-thread x87 control word 0x{:04X} = {}-bit precision",
-                    Name(id), id, cw, pc == 0 ? 24 : pc == 2 ? 53 : pc == 3 ? 64 : 0));
+    if (cw == 0) return false;
+    if (id != lastRenderer || cw != lastCw) {
+        lastRenderer = id;
+        lastCw = cw;
+        const uint32_t pc = (cw >> 8) & 3;
+        Log(std::format("Renderer: {} (srDD id {}), game-thread x87 control word 0x{:04X} = {}-bit precision",
+                        Name(id), id, cw, pc == 0 ? 24 : pc == 2 ? 53 : pc == 3 ? 64 : 0));
+    }
+    return id != TAS_RENDERER_UNKNOWN;
 }
 
 }

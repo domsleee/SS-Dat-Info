@@ -48,18 +48,20 @@ impl TasApp {
     }
 
     pub(crate) fn poll_global_shortcuts(&mut self) -> Vec<transport::Action> {
-        let now: [bool; 5] = [
-            win32::VK_F8,
-            win32::VK_F9,
-            win32::VK_F10,
-            win32::VK_F11,
-            win32::VK_F12,
-        ]
-        .map(|vk| self.host.key_is_down(vk));
-        let latched = self.host.take_latched_global_keys();
-        let polled = compute_global_key_edges(now, &mut self.view.prev_global_keys);
-        let [f8, f9, f10, f11, f12] =
-            std::array::from_fn(|i| polled[i] || (latched & (1u8 << i)) != 0);
+        let [f8, f9, f10, f11, f12] = if self.host.uses_latched_global_keys() {
+            let latched = self.host.take_latched_global_keys();
+            std::array::from_fn(|i| (latched & (1u8 << i)) != 0)
+        } else {
+            let now: [bool; 5] = [
+                win32::VK_F8,
+                win32::VK_F9,
+                win32::VK_F10,
+                win32::VK_F11,
+                win32::VK_F12,
+            ]
+            .map(|vk| self.host.key_is_down(vk));
+            compute_global_key_edges(now, &mut self.view.prev_global_keys)
+        };
         if !(f8 || f9 || f10 || f11 || f12) {
             return Vec::new();
         }

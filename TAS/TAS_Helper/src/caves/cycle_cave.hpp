@@ -68,34 +68,24 @@ static uint32_t ObserverObject() {
     return ObserverObject(ExeBase());
 }
 
-static volatile uint8_t* ObserverHeldPtr(uint32_t exe) {
-    __try {
-        uint32_t p = *(uint32_t*)(uintptr_t)(exe + GameAddresses::APP_STATE_PTR_RVA);
-        if (p < 0x10000) return nullptr;
-        p = *(uint32_t*)(uintptr_t)(p + GameAddresses::APP_GAME_OFFSET);
-        if (p < 0x10000) return nullptr;
-        p = *(uint32_t*)(uintptr_t)(p + GameAddresses::GAME_KEYBOARD_OBSERVER_OFFSET);
-        if (p < 0x10000) return nullptr;
-        uint32_t held = *(uint32_t*)(uintptr_t)(p + GameAddresses::OBSERVER_HELD_PTR_OFFSET);
-        return held >= 0x10000 ? (volatile uint8_t*)(uintptr_t)held : nullptr;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return nullptr;
-    }
+static volatile uint8_t* ReadObserverHeldUnsafe(uint32_t exe) {
+    uint32_t p = *(uint32_t*)(uintptr_t)(exe + GameAddresses::APP_STATE_PTR_RVA);
+    if (p < 0x10000) return nullptr;
+    p = *(uint32_t*)(uintptr_t)(p + GameAddresses::APP_GAME_OFFSET);
+    if (p < 0x10000) return nullptr;
+    p = *(uint32_t*)(uintptr_t)(p + GameAddresses::GAME_KEYBOARD_OBSERVER_OFFSET);
+    if (p < 0x10000) return nullptr;
+    uint32_t held_addr = *(uint32_t*)(uintptr_t)(p + GameAddresses::OBSERVER_HELD_PTR_OFFSET);
+    return held_addr >= 0x10000 ? (volatile uint8_t*)(uintptr_t)held_addr : nullptr;
 }
 
 template <typename Op>
 static bool WithHeld(Op op, uint32_t exe = 0) {
     const uint32_t base = exe ? exe : ExeBase();
     __try {
-        uint32_t p = *(uint32_t*)(uintptr_t)(base + GameAddresses::APP_STATE_PTR_RVA);
-        if (p < 0x10000) return false;
-        p = *(uint32_t*)(uintptr_t)(p + GameAddresses::APP_GAME_OFFSET);
-        if (p < 0x10000) return false;
-        p = *(uint32_t*)(uintptr_t)(p + GameAddresses::GAME_KEYBOARD_OBSERVER_OFFSET);
-        if (p < 0x10000) return false;
-        uint32_t held_addr = *(uint32_t*)(uintptr_t)(p + GameAddresses::OBSERVER_HELD_PTR_OFFSET);
-        if (held_addr < 0x10000) return false;
-        op((volatile uint8_t*)(uintptr_t)held_addr);
+        volatile uint8_t* held = ReadObserverHeldUnsafe(base);
+        if (!held) return false;
+        op(held);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -119,26 +109,11 @@ static bool WritePlayInputs(uint32_t kbobj, uint32_t exe, uint8_t mask, bool wri
             buf[GameAddresses::KEY_SHIFT2] = (mask & INPUT_SHIFT) ? 0x01 : 0x00;
         }
         if (writeHeld) {
-            uint32_t p = *(uint32_t*)(uintptr_t)(exe + GameAddresses::APP_STATE_PTR_RVA);
-            if (p < 0x10000) {
+            volatile uint8_t* held = ReadObserverHeldUnsafe(exe);
+            if (!held) {
                 ok = false;
             } else {
-                p = *(uint32_t*)(uintptr_t)(p + GameAddresses::APP_GAME_OFFSET);
-                if (p < 0x10000) {
-                    ok = false;
-                } else {
-                    p = *(uint32_t*)(uintptr_t)(p + GameAddresses::GAME_KEYBOARD_OBSERVER_OFFSET);
-                    if (p < 0x10000) {
-                        ok = false;
-                    } else {
-                        uint32_t held_addr = *(uint32_t*)(uintptr_t)(p + GameAddresses::OBSERVER_HELD_PTR_OFFSET);
-                        if (held_addr < 0x10000) {
-                            ok = false;
-                        } else {
-                            heldkeys::Write((volatile uint8_t*)(uintptr_t)held_addr, mask);
-                        }
-                    }
-                }
+                heldkeys::Write(held, mask);
             }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -718,11 +693,9 @@ static void __declspec(noinline) CycleCave_Logic() {
 
     if (g_refreshStamps > 0 && s->player_ptr) {
         g_refreshStamps--;
-        rider::Refresh(s);
-        renderer::Refresh(s);
-        if (s->rider_character != TAS_CHARACTER_UNKNOWN &&
-            s->renderer_id != TAS_RENDERER_UNKNOWN &&
-            s->fpu_control_word != 0) {
+        const bool riderOk = rider::Refresh(s);
+        const bool rendererOk = renderer::Refresh(s);
+        if (riderOk && rendererOk) {
             g_refreshStamps = 0;
         }
     }

@@ -111,7 +111,8 @@ pub(crate) enum TransportState {
     Idle,
     Running {
         controller: TransportController,
-        started_at: Instant,
+        phase_name: &'static str,
+        phase_entered_at: Instant,
         deadline: Instant,
         request: ArmRequest,
         pending_resume_speed: Option<f32>,
@@ -151,10 +152,10 @@ impl TransportRuntime {
         match &self.state {
             TransportState::Running {
                 controller,
-                started_at,
+                phase_entered_at,
                 ..
             } if controller.needs_tight_polling() => {
-                if started_at.elapsed() >= Duration::from_millis(150) {
+                if phase_entered_at.elapsed() >= Duration::from_millis(150) {
                     Duration::from_millis(16)
                 } else {
                     Duration::from_millis(2)
@@ -289,9 +290,12 @@ impl TransportRuntime {
             trajectory_ticks: request.trajectory_ticks,
         };
         self.last_outcome = None;
+        let controller = TransportController::new(cfg);
+        let phase_name = controller.phase_name();
         self.state = TransportState::Running {
-            controller: TransportController::new(cfg),
-            started_at: now,
+            controller,
+            phase_name,
+            phase_entered_at: now,
             deadline: now + CYCLE_BUDGET,
             request,
             pending_resume_speed: Some(cont_resume_speed),
@@ -315,7 +319,8 @@ impl TransportRuntime {
     ) -> Option<CycleEvent> {
         let TransportState::Running {
             controller,
-            started_at,
+            phase_name,
+            phase_entered_at,
             deadline,
             request,
             pending_resume_speed,
@@ -324,19 +329,26 @@ impl TransportRuntime {
             return None;
         };
         let label = request.label();
-        let spin_budget =
-            if host.now().saturating_duration_since(*started_at) < Duration::from_millis(150) {
-                Duration::from_millis(40)
-            } else {
-                Duration::ZERO
-            };
-        let spin_until = host.now() + spin_budget;
+        let spin_budget = if host.now().saturating_duration_since(*phase_entered_at)
+            < Duration::from_millis(150)
+        {
+            Duration::from_millis(40)
+        } else {
+            Duration::ZERO
+        };
+        let mut spin_until = host.now() + spin_budget;
         loop {
             let Some(port) = shared.as_deref_mut() else {
                 self.state = TransportState::Idle;
                 return Some(CycleEvent::Lost);
             };
             let outcome = controller.step(port);
+            let current_phase = controller.phase_name();
+            if current_phase != *phase_name {
+                *phase_name = current_phase;
+                *phase_entered_at = host.now();
+                spin_until = spin_until.max(*phase_entered_at + Duration::from_millis(40));
+            }
             if controller.is_owned() {
                 if let Some(resume) = pending_resume_speed.take() {
                     port.state_mut().cont_resume_speed = resume;
@@ -486,24 +498,36 @@ mod tests {
         };
         transport.playback_speed = 256.0;
         let now = Instant::now();
+        let controller = TransportController::new(cfg);
+        let phase_name = controller.phase_name();
         transport.state = TransportState::Running {
-            controller: TransportController::new(cfg),
-            started_at: now,
+            controller,
+            phase_name,
+            phase_entered_at: now,
             deadline: now + Duration::from_secs(10),
             request: req,
             pending_resume_speed: None,
         };
         assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(2));
-        if let TransportState::Running { started_at, .. } = &mut transport.state {
-            *started_at = now - Duration::from_millis(200);
+        if let TransportState::Running {
+            phase_entered_at, ..
+        } = &mut transport.state
+        {
+            *phase_entered_at = now - Duration::from_millis(200);
         }
         assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(16));
-
+        let mut log = crate::ui_log::UiLog::default();
         let mut shared = TasSharedMemoryClient::new_test_mapping();
         shared.state_mut().mode = TasMode::Off as u32;
         shared.state_mut().restart_state = 2;
         shared.state_mut().owner_pid = std::process::id();
         shared.state_mut().owner_result = tas_shared::TAS_OWNER_RESULT_OWNED;
+        let _ = transport.step(Some(&mut shared), &crate::host::RealHost, &mut log);
+        assert_eq!(
+            transport.cycle_poll_delay(),
+            Duration::from_millis(2),
+            "entering a new tight-polling phase must restore fast polling"
+        );
         if let TransportState::Running { controller, .. } = &mut transport.state {
             for _ in 0..8 {
                 let _ = controller.step(&mut shared);

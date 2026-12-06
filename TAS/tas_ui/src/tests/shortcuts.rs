@@ -305,6 +305,7 @@ fn undo_and_redo_shortcuts_are_blocked_in_main_menu_without_live_level() {
 
 struct MockShortcutHost {
     f8_down: bool,
+    use_latched: bool,
     latched: std::cell::Cell<u8>,
     game_pid: Option<u32>,
     fg_pid: Option<u32>,
@@ -317,6 +318,9 @@ impl crate::host::Host for MockShortcutHost {
     fn wait(&self, _d: std::time::Duration) {}
     fn key_is_down(&self, vk: i32) -> bool {
         vk == crate::win32::VK_F8 && self.f8_down
+    }
+    fn uses_latched_global_keys(&self) -> bool {
+        self.use_latched
     }
     fn take_latched_global_keys(&self) -> u8 {
         self.latched.replace(0)
@@ -352,6 +356,7 @@ fn global_f8_respects_foreground_covers_off_rec_and_aligned_play() {
         settings::Settings::default(),
         Box::new(MockShortcutHost {
             f8_down: true,
+            use_latched: false,
             latched: std::cell::Cell::new(0),
             game_pid: Some(42),
             fg_pid: Some(99),
@@ -368,6 +373,7 @@ fn global_f8_respects_foreground_covers_off_rec_and_aligned_play() {
     app.view.prev_global_keys = [false; 5];
     app.host = Box::new(MockShortcutHost {
         f8_down: true,
+        use_latched: false,
         latched: std::cell::Cell::new(0),
         game_pid: Some(42),
         fg_pid: Some(42),
@@ -402,12 +408,25 @@ fn global_f8_respects_foreground_covers_off_rec_and_aligned_play() {
     ));
 
     app.host = Box::new(MockShortcutHost {
-        f8_down: false,
-        latched: std::cell::Cell::new(1u8 << 0),
+        f8_down: true,
+        use_latched: true,
+        latched: std::cell::Cell::new(0),
         game_pid: Some(42),
         fg_pid: Some(42),
     });
     app.view.prev_global_keys = [false; 5];
+    assert!(
+        app.poll_global_shortcuts().is_empty(),
+        "latched mode must not double-fire by also edge-detecting key_is_down before wakeup latches"
+    );
+
+    app.host = Box::new(MockShortcutHost {
+        f8_down: false,
+        use_latched: true,
+        latched: std::cell::Cell::new(1u8 << 0),
+        game_pid: Some(42),
+        fg_pid: Some(42),
+    });
     let actions_latched = app.poll_global_shortcuts();
     assert!(
         matches!(

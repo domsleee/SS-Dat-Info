@@ -170,7 +170,7 @@ impl RecordingFile {
         recovery_session: Option<RecoverySessionContext>,
     ) -> Result<Vec<u8>, String> {
         Self::encode_slices(
-            0,
+            tas_shared::TAS_SHARED_VERSION,
             snapshot.recorded_count,
             &snapshot.input_log,
             &snapshot.rec_coords,

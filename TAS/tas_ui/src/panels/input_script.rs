@@ -33,7 +33,7 @@ fn key_mask() -> u8 {
 pub fn runs_from_log(log: &[u8], recorded_count: u32) -> Vec<InputEvent> {
     let n = (recorded_count as usize).min(log.len());
     let all_mask = key_mask();
-    let mut starts: [Option<u32>; 6] = [None; 6];
+    let mut starts: [Option<u32>; ALL.len()] = [None; ALL.len()];
     let mut out = Vec::new();
     let mut prev_mask = 0u8;
     for (t, &raw) in log.iter().enumerate().take(n) {

@@ -5,6 +5,9 @@ pub(crate) trait Host {
     fn now(&self) -> Instant;
     fn wait(&self, d: Duration);
     fn key_is_down(&self, vk: i32) -> bool;
+    fn uses_latched_global_keys(&self) -> bool {
+        false
+    }
     fn take_latched_global_keys(&self) -> u8 {
         0
     }
@@ -28,6 +31,9 @@ impl Host for RealHost {
     }
     fn key_is_down(&self, vk: i32) -> bool {
         crate::win32::key_is_down(vk)
+    }
+    fn uses_latched_global_keys(&self) -> bool {
+        true
     }
     fn take_latched_global_keys(&self) -> u8 {
         crate::win32::take_latched_global_key_edges()

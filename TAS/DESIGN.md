@@ -572,7 +572,8 @@ Get_Modal) are not wrapped in `__try`: a fault there is a bug, so it crashes
 the game rather than being swallowed. Plain memory reads of game objects
 that an F5 restart may have freed stay guarded; they leave nothing half done.
 
-Each such call sets `game_call` for its duration (`crash_report.hpp`). A
+Each such call sets a thread-local active game call (`crash_report.hpp`) that
+gets copied into `crash_game_call` if it faults. A
 vectored exception handler records a fault raised while one is in flight;
 it has to be first-chance, because the game's own handler catches the fault
 and holds the process open behind its kernel-error dialog. An

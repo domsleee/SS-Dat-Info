@@ -10,14 +10,14 @@
 
 namespace rider {
 
-inline void Refresh(TasSharedState* s) {
+inline bool Refresh(TasSharedState* s) {
     static uint32_t lastCharacter = 0xFFFFFFFFu;
     static uint32_t lastStance = 0xFFFFFFFFu;
 
     const uint32_t player = s->player_ptr;
-    if (!player) return;
+    if (!player) return false;
     const uint32_t loadout = SafeRead32(player + GameAddresses::PLAYER_LOADOUT_OFFSET);
-    if (!loadout) return;
+    if (!loadout) return false;
 
     char name[32];
     const uint32_t config = SafeRead32(player + GameAddresses::PLAYER_CONFIG_OFFSET);
@@ -25,7 +25,7 @@ inline void Refresh(TasSharedState* s) {
                                               name, sizeof name)) &&
         !riderparse::ReadStdString(SafeCopy, loadout + GameAddresses::LOADOUT_FOLDER_STRING, name,
                                    sizeof name)) {
-        return;
+        return false;
     }
     const uint32_t character = riderparse::CharacterFromName(name);
 
@@ -53,6 +53,7 @@ inline void Refresh(TasSharedState* s) {
         Log(std::format("Rider: {} (id {}), stance {} ({})", name, character, stance,
                         stance == 0 ? "regular" : stance == 1 ? "goofy" : "unknown"));
     }
+    return true;
 }
 
 }

@@ -295,7 +295,7 @@ static void ExecuteCb(SafetyHookContext& ctx) {
     if (!s) return;
     const uint32_t uiMenu = (uint32_t)ctx.ecx;
     g_lastExecuteMs.store(GetTickCount64(), std::memory_order_relaxed);
-    if (!g_screen[0]) Snapshot(uiMenu, false);
+    if (!g_screen[0]) Snapshot(uiMenu, s->menu_cmd_seq != s->menu_cmd_ack);
     const bool ran = ConsumeCommand(s, uiMenu);
     Snapshot(uiMenu, ran);
 }
