@@ -47,7 +47,40 @@ pub fn mode_color(mode: TasMode, catchup: bool) -> egui::Color32 {
     }
 }
 
+fn load_system_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let prop_candidates = [
+        r"C:\Windows\Fonts\Inter-Regular-slnt=0.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+    ];
+    for path in prop_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("ui_sans".to_owned(), egui::FontData::from_owned(bytes));
+            if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                fam.insert(0, "ui_sans".to_owned());
+            }
+            break;
+        }
+    }
+    let mono_candidates = [r"C:\Windows\Fonts\consola.ttf"];
+    for path in mono_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("ui_mono".to_owned(), egui::FontData::from_owned(bytes));
+            if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                fam.insert(0, "ui_mono".to_owned());
+            }
+            break;
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
 pub fn apply_visuals(ctx: &egui::Context) {
+    load_system_fonts(ctx);
     ctx.set_theme(egui::Theme::Dark);
     let mut visuals = egui::Visuals::dark();
     visuals.override_text_color = Some(TEXT_PRIMARY);

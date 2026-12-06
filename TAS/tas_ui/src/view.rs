@@ -200,6 +200,24 @@ fn panel_frame(margin: egui::Margin) -> egui::Frame {
 }
 
 impl TasApp {
+    pub(crate) fn current_timer_anchor(&self) -> u32 {
+        let take_level = self
+            .take
+            .level(self.conn.shared.as_ref().map(|s| s.state()));
+        let timeline_level = take_level
+            .as_deref()
+            .or(self
+                .history
+                .list
+                .current_index()
+                .and_then(|i| self.history.list.entries().get(i))
+                .and_then(|entry| entry.level.as_deref()))
+            .or(self.conn.last_resolved_level.as_deref());
+        self.conn.shared.as_ref().map_or(0, |s| {
+            timeline::game_timer_anchor(s.state(), timeline_level)
+        })
+    }
+
     fn is_compact_viewport(&self, ctx: &egui::Context) -> bool {
         self.settings.compact_layout || ctx.screen_rect().width() < 960.0
     }

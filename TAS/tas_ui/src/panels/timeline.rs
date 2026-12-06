@@ -853,8 +853,35 @@ pub fn show(
             egui::pos2(bar_left, rows_top),
             egui::pos2(bar_right, rows_bottom),
         );
+        let ruler_scrub_zone = egui::Rect::from_min_max(
+            egui::pos2(bar_left, rect.top()),
+            egui::pos2(bar_right, rows_top),
+        );
+        let ruler_resp = ui
+            .interact(
+                ruler_scrub_zone,
+                ui.id().with("timeline_ruler_cont_scrub"),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+            .on_hover_text("Click or drag ruler to move the CONT start point");
+
         let block_gesture = edit.drag.is_some() || drag_just_ended || outcome.commit_undo;
         if !block_gesture
+            && (ruler_resp.clicked() || ruler_resp.dragged_by(egui::PointerButton::Primary))
+        {
+            if let Some(pos) = ruler_resp.interact_pointer_pos() {
+                let rel = ((pos.x - bar_left) / bar_width).clamp(0.0, 1.0);
+                let frame = (view.start + (rel * span_f).round() as u32).min(total);
+                if frame != *continue_from {
+                    *continue_from = frame;
+                    outcome.continue_changed = true;
+                    continue_tick = frame.min(total);
+                    cont_badge_rect = badge_for_tick(continue_tick);
+                    ui.ctx().request_repaint();
+                }
+            }
+        } else if !block_gesture
             && (response.clicked()
                 || (response.dragged_by(egui::PointerButton::Primary) && !editable))
         {
@@ -971,7 +998,7 @@ pub fn show(
 
         ui.add_space(6.0);
         if editable {
-            edit_controls(ui, edit, total, timer_anchor, &mut outcome);
+            edit_controls(ui, edit, total, timer_anchor, continue_from, &mut outcome);
         } else {
             ui.label(
                 egui::RichText::new("Stop playback or recording (F11) to edit inputs.")
@@ -1003,12 +1030,13 @@ fn edit_controls(
     edit: &mut TimelineEdit,
     total: u32,
     timer_anchor: u32,
+    continue_from: &mut u32,
     outcome: &mut TimelineOutcome,
 ) {
     let Some(sel) = edit.selected else {
         ui.label(
             egui::RichText::new(
-                "Click a block to edit · click open lane space to set CONT · scroll to zoom · middle-drag or Shift+scroll to pan",
+                "Click or drag the top ruler (or open lane space) to move CONT · click a block to edit · scroll to zoom · middle-drag to pan",
             )
             .size(11.0)
             .color(theme::TEXT_MUTED),
@@ -1084,6 +1112,17 @@ fn edit_controls(
                 theme::TEXT_SECONDARY,
                 10.5,
             );
+            let cont_here = ui
+                .add(
+                    egui::Button::new(egui::RichText::new("CONT here").color(theme::CHIP_BLUE_FG))
+                        .fill(theme::CHIP_BLUE_BG)
+                        .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT_CONT)),
+                )
+                .on_hover_text(format!("Set CONT start frame to {}t", ev.start));
+            if cont_here.clicked() && *continue_from != ev.start {
+                *continue_from = ev.start;
+                outcome.continue_changed = true;
+            }
             let delete_button = ui.add(
                 egui::Button::new(egui::RichText::new("Delete").color(theme::CHIP_RED_FG))
                     .fill(theme::CHIP_RED_BG)
@@ -1375,7 +1414,8 @@ mod tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    edit_controls(ui, &mut edit, 20_000, 0, &mut outcome);
+                    let mut from = 0;
+                    edit_controls(ui, &mut edit, 20_000, 0, &mut from, &mut outcome);
                 });
             });
             outcome
@@ -1797,7 +1837,8 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    edit_controls(ui, &mut edit, 100, 0, &mut outcome);
+                    let mut from = 0;
+                    edit_controls(ui, &mut edit, 100, 0, &mut from, &mut outcome);
                 });
             },
         );
@@ -1813,7 +1854,8 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    edit_controls(ui, &mut edit, 100, 0, &mut outcome);
+                    let mut from = 0;
+                    edit_controls(ui, &mut edit, 100, 0, &mut from, &mut outcome);
                 });
             },
         );
@@ -1959,6 +2001,28 @@ mod tests {
         assert!(
             cont_badge,
             "continue_from == recorded_count must still show CONT badge"
+        );
+    }
+
+    #[test]
+    fn ruler_drag_scrubs_cont_even_over_dense_blocks() {
+        let mut h = Harness::new();
+        let block = h.left_block();
+        let ruler_y = block.top() - BLOCK_INSET - RULER_HEIGHT * 0.5;
+        let press = egui::pos2(block.center().x, ruler_y);
+        let drag_to = egui::pos2(block.right() + 40.0, ruler_y);
+        h.frame(vec![egui::Event::PointerMoved(press)]);
+        let (a, _) = h.frame(vec![button(press, true)]);
+        let (b, _) = h.frame(vec![egui::Event::PointerMoved(drag_to)]);
+        let (c, _) = h.frame(vec![button(drag_to, false)]);
+        assert!(
+            a.continue_changed || b.continue_changed || c.continue_changed,
+            "dragging the top ruler must update CONT"
+        );
+        assert!(
+            h.from > 60,
+            "dragging ruler past the block right edge must move CONT past 60 (got {})",
+            h.from
         );
     }
 }

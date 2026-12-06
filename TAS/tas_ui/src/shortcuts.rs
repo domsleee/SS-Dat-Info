@@ -68,10 +68,12 @@ impl TasApp {
         }
         let mut actions = Vec::new();
         if command == TasCommand::ArmContinue {
+            let timer_anchor = self.current_timer_anchor();
             match transport::resolve_continue_frame(
                 &mut self.view.continue_from_text,
                 &mut self.view.continue_from_frame,
                 recorded,
+                timer_anchor,
             ) {
                 Ok(frame) => actions.push(transport::Action::SetContinueFrame(frame)),
                 Err(reason) => {

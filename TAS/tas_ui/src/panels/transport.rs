@@ -56,15 +56,16 @@ pub(crate) fn resolve_continue_frame(
     text: &mut String,
     continue_from: &mut u32,
     recorded: u32,
+    timer_anchor: u32,
 ) -> Result<u32, String> {
-    match parse_continue_frame(text, recorded) {
+    match parse_continue_frame(text, recorded, timer_anchor) {
         Some(parsed) => {
             *continue_from = parsed;
             *text = parsed.to_string();
             Ok(parsed)
         }
         None => Err(format!(
-            "From \"{}\" is not a frame number (0..={})",
+            "From \"{}\" is not a frame (0..={}) or time (m:ss.cc)",
             text.trim(),
             recorded
         )),
@@ -153,16 +154,16 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
     let btn_h = if compact { 26.0 } else { 30.0 };
     let avail_w = ui.available_width();
     let show_nudges =
-        !compact && !catchup_active && avail_w >= if show_inline_undo { 940.0 } else { 875.0 };
+        !compact && !catchup_active && avail_w >= if show_inline_undo { 910.0 } else { 835.0 };
     let from_w = if recorded == 0 {
         0.0
     } else if show_nudges {
-        290.0
+        292.0
     } else {
-        176.0
+        178.0
     };
-    let cont_w = if compact { 90.0 } else { 120.0 } + from_w;
-    let mode_w = if compact { 208.0 } else { 260.0 } + if show_inline_undo { 78.0 } else { 0.0 };
+    let cont_w = if compact { 90.0 } else { 114.0 } + from_w;
+    let mode_w = if compact { 208.0 } else { 250.0 } + if show_inline_undo { 78.0 } else { 0.0 };
     let short_catchup = catchup_active && avail_w < 385.0;
     let catchup_pill_w = if !catchup_active {
         0.0
@@ -171,8 +172,8 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
     } else {
         180.0
     };
-    let speed_w = 186.0 + catchup_pill_w;
-    let multi_row = avail_w < cont_w + mode_w + speed_w + 42.0;
+    let speed_w = 180.0 + catchup_pill_w;
+    let multi_row = avail_w < cont_w + mode_w + speed_w + 32.0;
     let narrow_row = avail_w < mode_w + speed_w + 28.0;
     let is_off = mode == TasMode::Off;
     let is_rec = mode == TasMode::Rec;
@@ -220,7 +221,8 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
             ));
         crate::probe::tag(&cont, "transport.cont");
         if cont.clicked() {
-            match resolve_continue_frame(continue_from_text, continue_from, recorded) {
+            match resolve_continue_frame(continue_from_text, continue_from, recorded, timer_anchor)
+            {
                 Ok(frame) => {
                     actions.push(Action::SetContinueFrame(frame));
                     actions.push(Action::Log(format!(
@@ -234,53 +236,127 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
         }
 
         if recorded > 0 {
-            let text_valid = parse_continue_frame(continue_from_text, recorded).is_some();
-            let stroke_color = if !text_valid {
+            let parsed_now = parse_continue_frame(continue_from_text, recorded, timer_anchor);
+            let text_valid = parsed_now.is_some();
+            let typing_time = continue_from_text.contains(':') || continue_from_text.contains('.');
+            let outer_stroke = if !text_valid {
                 theme::ACCENT_ERR
             } else {
                 theme::BORDER
             };
+            let pill_inner_h = btn_h - 6.0;
             egui::Frame::none()
                 .fill(theme::BG_WELL)
-                .stroke(egui::Stroke::new(1.0_f32, stroke_color))
+                .stroke(egui::Stroke::new(1.0_f32, outer_stroke))
                 .rounding(egui::Rounding::same(6.0))
-                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                .inner_margin(egui::Margin::symmetric(7.0, 2.0))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.set_height(pill_inner_h);
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
                         ui.label(
                             egui::RichText::new("From")
                                 .size(11.0)
                                 .color(theme::TEXT_SECONDARY),
                         );
-                        let mut edit = egui::TextEdit::singleline(continue_from_text)
-                            .hint_text("tick")
-                            .frame(false);
-                        if !text_valid {
-                            edit = edit.text_color(theme::CHIP_RED_FG);
-                        }
-                        let response = ui
-                            .add_sized([48.0, btn_h - 6.0], edit)
+
+                        let field_id = ui.id().with("transport_from_input");
+                        let focused = ui.memory(|m| m.has_focus(field_id));
+                        let input_stroke = if !text_valid {
+                            theme::ACCENT_ERR
+                        } else if focused {
+                            theme::ACCENT_CONT
+                        } else {
+                            theme::BORDER
+                        };
+                        let response = egui::Frame::none()
+                            .fill(theme::BG_WINDOW)
+                            .stroke(egui::Stroke::new(1.0_f32, input_stroke))
+                            .rounding(egui::Rounding::same(4.0))
+                            .inner_margin(egui::Margin::symmetric(5.0, 2.0))
+                            .show(ui, |ui| {
+                                let mut edit = egui::TextEdit::singleline(continue_from_text)
+                                    .id(field_id)
+                                    .hint_text("tick / 0:15.45")
+                                    .font(egui::FontId::monospace(12.0))
+                                    .horizontal_align(egui::Align::Center)
+                                    .desired_width(56.0)
+                                    .margin(egui::Margin::ZERO)
+                                    .frame(false);
+                                if !text_valid {
+                                    edit = edit.text_color(theme::CHIP_RED_FG);
+                                }
+                                ui.add(edit)
+                            })
+                            .inner
                             .on_hover_text(if catchup_active {
-                                "Frame to continue from on the NEXT CONT (current splice stays fixed)"
+                                "Frame or race time (e.g. 2200 or 0:15.45) for the NEXT CONT"
                             } else {
-                                "Frame tick to splice from (0..=recorded)"
+                                "Enter a frame (2200) or race time (0:15.45, 15.45, -0:01.50) · Up/Down to nudge (Shift ×10)"
                             });
                         crate::probe::tag(&response, "transport.from");
+                        if response.has_focus() {
+                            let (enter, up, down, shift, ctrl) = ui.input(|i| {
+                                (
+                                    i.key_pressed(egui::Key::Enter),
+                                    i.key_pressed(egui::Key::ArrowUp),
+                                    i.key_pressed(egui::Key::ArrowDown),
+                                    i.modifiers.shift,
+                                    i.modifiers.ctrl,
+                                )
+                            });
+                            if enter {
+                                let _ = resolve_continue_frame(
+                                    continue_from_text,
+                                    continue_from,
+                                    recorded,
+                                    timer_anchor,
+                                );
+                            }
+                            let step = if ctrl {
+                                100i64
+                            } else if shift {
+                                10i64
+                            } else {
+                                1i64
+                            };
+                            let delta = if up {
+                                step
+                            } else if down {
+                                -step
+                            } else {
+                                0
+                            };
+                            if delta != 0 {
+                                let base =
+                                    parse_continue_frame(continue_from_text, recorded, timer_anchor)
+                                        .unwrap_or(*continue_from);
+                                let next = (base as i64 + delta).clamp(0, recorded as i64) as u32;
+                                *continue_from = next;
+                                *continue_from_text = next.to_string();
+                            }
+                        }
                         if response.changed() {
-                            if let Some(parsed) = parse_continue_frame(continue_from_text, recorded)
+                            if let Some(parsed) =
+                                parse_continue_frame(continue_from_text, recorded, timer_anchor)
                             {
                                 *continue_from = parsed;
                             }
                         }
                         if response.lost_focus() {
-                            let _ =
-                                resolve_continue_frame(continue_from_text, continue_from, recorded);
+                            let _ = resolve_continue_frame(
+                                continue_from_text,
+                                continue_from,
+                                recorded,
+                                timer_anchor,
+                            );
                         }
 
                         let raw_val = continue_from_text.trim().parse::<u32>().ok();
                         let (sub_text, sub_color) = if !text_valid {
                             ("invalid".to_string(), theme::CHIP_RED_FG)
+                        } else if typing_time {
+                            (format!("{}t", parsed_now.unwrap_or(*continue_from)), theme::CHIP_BLUE_FG)
                         } else if raw_val.is_some_and(|v| v > recorded) {
                             (format!("\u{2192}{recorded}"), theme::ACCENT_WARN)
                         } else {
@@ -289,58 +365,102 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
                                 theme::TEXT_SECONDARY,
                             )
                         };
-                        ui.label(
-                            egui::RichText::new(sub_text)
-                                .size(11.0)
-                                .color(sub_color)
-                                .monospace(),
-                        );
-
-                        if show_nudges {
-                            for (label, delta) in [("-10", -10i32), ("-1", -1), ("+1", 1), ("+10", 10)]
+                        let time_resp = ui
+                            .add(
+                                egui::Label::new(
+                                    egui::RichText::new(sub_text)
+                                        .size(11.0)
+                                        .color(sub_color)
+                                        .monospace(),
+                                )
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::Text)
+                            .on_hover_text("Click to type a race time (e.g. 0:15.45 or 15.45)");
+                        if time_resp.clicked() {
+                            let formatted = format_game_time(*continue_from, timer_anchor);
+                            let char_len = formatted.chars().count();
+                            *continue_from_text = formatted;
+                            ui.memory_mut(|m| m.request_focus(field_id));
+                            if let Some(mut state) =
+                                egui::TextEdit::load_state(ui.ctx(), field_id)
                             {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(label)
-                                                .size(10.0)
-                                                .monospace()
-                                                .color(theme::TEXT_SECONDARY),
-                                        )
-                                        .fill(theme::BG_PANEL)
-                                        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                                        .min_size(egui::vec2(20.0, 20.0)),
-                                    )
-                                    .on_hover_text(format!("Shift From by {label} tick(s)"))
-                                    .clicked()
-                                {
-                                    let next = (*continue_from as i64 + delta as i64)
-                                        .clamp(0, recorded as i64)
-                                        as u32;
-                                    *continue_from = next;
-                                    *continue_from_text = next.to_string();
-                                }
+                                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(char_len),
+                                )));
+                                state.store(ui.ctx(), field_id);
                             }
                         }
 
-                        let snap_target = current_tick.min(recorded);
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Now")
-                                        .size(11.0)
-                                        .color(theme::TEXT_PRIMARY),
-                                )
-                                .fill(theme::BG_PANEL)
-                                .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-                                .min_size(egui::vec2(0.0, 20.0)),
-                            )
-                            .on_hover_text(format!("Set From to current tick ({snap_target})"))
-                            .clicked()
-                        {
-                            *continue_from = snap_target;
-                            *continue_from_text = snap_target.to_string();
+                        if show_nudges {
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
+                                let shift_held = ui.input(|i| i.modifiers.shift);
+                                for (label, delta) in
+                                    [("-10", -10i64), ("-1", -1), ("+1", 1), ("+10", 10)]
+                                {
+                                    let step = if shift_held { delta * 10 } else { delta };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(label)
+                                                    .size(10.0)
+                                                    .monospace()
+                                                    .color(theme::TEXT_SECONDARY),
+                                            )
+                                            .fill(theme::BG_PANEL)
+                                            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                                            .min_size(egui::vec2(18.0, 20.0)),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Shift From by {label} tick(s) (hold Shift for ×10)"
+                                        ))
+                                        .clicked()
+                                    {
+                                        let next = (*continue_from as i64 + step)
+                                            .clamp(0, recorded as i64)
+                                            as u32;
+                                        *continue_from = next;
+                                        *continue_from_text = next.to_string();
+                                    }
+                                }
+                            });
                         }
+
+                        let snap_target = current_tick.min(recorded);
+                        let (snap_label, snap_hover) = if mode == TasMode::Off {
+                            (
+                                "End",
+                                format!("Set From to end of recording ({snap_target}t)"),
+                            )
+                        } else {
+                            (
+                                "Now",
+                                format!("Set From to current playback tick ({snap_target}t)"),
+                            )
+                        };
+                        ui.scope(|ui| {
+                            ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(snap_label)
+                                            .size(11.0)
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .fill(theme::BG_PANEL)
+                                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                                    .min_size(egui::vec2(0.0, 20.0)),
+                                )
+                                .on_hover_text(snap_hover)
+                                .clicked()
+                            {
+                                *continue_from = snap_target;
+                                *continue_from_text = snap_target.to_string();
+                            }
+                        });
                     });
                 });
         }
@@ -566,11 +686,76 @@ pub fn undo_redo_buttons(
     }
 }
 
-pub(crate) fn parse_continue_frame(text: &str, recorded: u32) -> Option<u32> {
-    text.trim()
-        .parse::<u32>()
-        .ok()
-        .map(|v| if recorded > 0 { v.min(recorded) } else { 0 })
+fn parse_time_offset_ticks(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    if !trimmed.contains(':') && !trimmed.contains('.') {
+        return None;
+    }
+    let (neg, body) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed),
+    };
+    if body.is_empty() || body.starts_with('+') || body.starts_with('-') {
+        return None;
+    }
+    let (minutes, sec_part): (i64, &str) = match body.split_once(':') {
+        Some((m_str, s_str)) => {
+            if m_str.is_empty() || s_str.is_empty() || s_str.contains(':') {
+                return None;
+            }
+            if !m_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (m_str.parse::<i64>().ok()?, s_str)
+        }
+        None => (0, body),
+    };
+    let (secs, cs): (i64, i64) = match sec_part.split_once('.') {
+        Some((s_str, frac_str)) => {
+            if s_str.is_empty() || frac_str.is_empty() || frac_str.len() > 2 {
+                return None;
+            }
+            if !s_str.bytes().all(|b| b.is_ascii_digit())
+                || !frac_str.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let s = s_str.parse::<i64>().ok()?;
+            let mut f = frac_str.parse::<i64>().ok()?;
+            if frac_str.len() == 1 {
+                f *= 10;
+            }
+            (s, f)
+        }
+        None => {
+            if sec_part.is_empty() || !sec_part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (sec_part.parse::<i64>().ok()?, 0)
+        }
+    };
+    if body.contains(':') && secs >= 60 {
+        return None;
+    }
+    let total = minutes
+        .checked_mul(6000)?
+        .checked_add(secs.checked_mul(100)?)?
+        .checked_add(cs)?;
+    Some(if neg { -total } else { total })
+}
+
+pub(crate) fn parse_continue_frame(text: &str, recorded: u32, timer_anchor: u32) -> Option<u32> {
+    let trimmed = text.trim();
+    if let Ok(v) = trimmed.parse::<u32>() {
+        return Some(if recorded > 0 { v.min(recorded) } else { 0 });
+    }
+    let offset = parse_time_offset_ticks(trimmed)?;
+    let frame = (timer_anchor as i64).checked_add(offset)?;
+    Some(if recorded > 0 {
+        frame.clamp(0, recorded as i64) as u32
+    } else {
+        0
+    })
 }
 
 #[cfg(test)]
@@ -617,7 +802,7 @@ mod tests {
     fn resolve_continue_frame_refuses_text_and_clamps_numbers() {
         let mut text = "abc".to_string();
         let mut from = 100;
-        let err = resolve_continue_frame(&mut text, &mut from, 4696).unwrap_err();
+        let err = resolve_continue_frame(&mut text, &mut from, 4696, 655).unwrap_err();
         assert!(err.contains("\"abc\""), "{err}");
         assert_eq!(
             (text.as_str(), from),
@@ -626,8 +811,44 @@ mod tests {
         );
 
         text = " 9000 ".into();
-        assert_eq!(resolve_continue_frame(&mut text, &mut from, 4696), Ok(4696));
+        assert_eq!(
+            resolve_continue_frame(&mut text, &mut from, 4696, 655),
+            Ok(4696)
+        );
         assert_eq!((text.as_str(), from), ("4696", 4696));
+    }
+
+    #[test]
+    fn resolve_continue_frame_accepts_race_times_and_rejects_malformed_times() {
+        let mut from = 0;
+        for (input, want) in [
+            ("0:15.45", 2200),
+            ("15.45", 2200),
+            ("15.4", 2195),
+            ("0:15", 2155),
+            ("0:00.00", 655),
+            ("-0:01.50", 505),
+            ("-1.50", 505),
+            ("-9:00.00", 0),
+            ("9:00.00", 4696),
+        ] {
+            let mut text = input.to_string();
+            assert_eq!(
+                resolve_continue_frame(&mut text, &mut from, 4696, 655),
+                Ok(want),
+                "input {input:?}"
+            );
+            assert_eq!(from, want);
+        }
+        for bad in ["", "-5", "0:60.00", "0:15.123", "1:2:3", "0:", ":15", "abc"] {
+            let mut text = bad.to_string();
+            let prev = from;
+            assert!(
+                resolve_continue_frame(&mut text, &mut from, 4696, 655).is_err(),
+                "input {bad:?} must be refused"
+            );
+            assert_eq!(from, prev);
+        }
     }
 
     #[test]
