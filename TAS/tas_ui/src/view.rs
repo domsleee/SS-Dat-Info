@@ -105,8 +105,7 @@ impl DriftView {
         };
         let is_post_play_off = state.mode == TasMode::Off as u32
             && state.continue_from_frame == 0
-            && state.segment_start_frame == 0
-            && self.tracker.seen_play_for(state.arm_generation);
+            && self.tracker.seen_plain_play_for(state.arm_generation);
         if (state.mode == TasMode::Play as u32 || is_post_play_off)
             && new_level > self.last_logged_level
         {
@@ -745,5 +744,78 @@ mod tests {
         let banner = drift.banner_info(&state).expect("final unpolled drift");
         assert_eq!(banner.first_tick, Some(8));
         assert_eq!(banner.dx, 1.5);
+    }
+
+    #[test]
+    fn gated_play_finishing_after_pre_gate_poll_aligns_without_false_drift() {
+        let mut drift = DriftView::default();
+        let mut log = UiLog::default();
+        let mut state = tas_shared::zeroed_boxed();
+        state.arm_generation = 11;
+        state.mode = TasMode::Play as u32;
+        state.recorded_count = 30;
+        state.gate_align_rec = 10;
+        for t in 0..30 {
+            state.rec_coords[t] = if t < 10 {
+                [1.0, 2.0, 3.0]
+            } else {
+                [(t - 10) as f32 + 10.0, 2.0, 3.0]
+            };
+        }
+        state.playback_pos = 5;
+        drift.scan(&state, u32::MAX, &mut log);
+        assert!(drift.banner_info(&state).is_none());
+
+        state.gate_index = 14;
+        for k in 0..20 {
+            state.play_coords[14 + k] = [k as f32 + 10.0, 2.0, 3.0];
+        }
+        state.playback_pos = 34;
+        state.gate_align_rec = 0;
+        state.mode = TasMode::Off as u32;
+        drift.scan(&state, u32::MAX, &mut log);
+        assert!(drift.banner_info(&state).is_none());
+    }
+
+    #[test]
+    fn post_play_tail_still_scans_after_a_prior_cont_left_segment_start_frame() {
+        let mut drift = DriftView::default();
+        let mut log = UiLog::default();
+        let mut state = tas_shared::zeroed_boxed();
+        state.arm_generation = 12;
+        state.mode = TasMode::Play as u32;
+        state.recorded_count = 10;
+        state.segment_start_frame = 4;
+        state.playback_pos = 5;
+        drift.scan(&state, u32::MAX, &mut log);
+        assert!(drift.banner_info(&state).is_none());
+
+        state.play_coords[8][0] = 2.0;
+        state.playback_pos = 10;
+        state.mode = TasMode::Off as u32;
+        drift.scan(&state, u32::MAX, &mut log);
+        let banner = drift.banner_info(&state).expect("plain play tail drift");
+        assert_eq!(banner.first_tick, Some(8));
+        assert_eq!(banner.dx, 2.0);
+    }
+
+    #[test]
+    fn stopped_cont_prefix_does_not_show_plain_play_drift_banner() {
+        let mut drift = DriftView::default();
+        let mut log = UiLog::default();
+        let mut state = tas_shared::zeroed_boxed();
+        state.arm_generation = 13;
+        state.mode = TasMode::Play as u32;
+        state.recorded_count = 20;
+        state.continue_from_frame = 15;
+        state.playback_pos = 8;
+        state.play_coords[4][0] = 2.0;
+        drift.scan(&state, u32::MAX, &mut log);
+        assert!(drift.banner_info(&state).is_none());
+
+        state.continue_from_frame = 0;
+        state.mode = TasMode::Off as u32;
+        drift.scan(&state, u32::MAX, &mut log);
+        assert!(drift.banner_info(&state).is_none());
     }
 }

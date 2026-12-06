@@ -99,6 +99,7 @@ check_all: test_all
     cd TAS && cargo clippy --workspace --all-targets -- -D warnings
 
 test_tools:
+    python TAS/tools/check_no_comments.py
     python -m unittest discover -s TAS/tools -p test_tools.py -v
     python -m unittest discover -s TAS/pico -p test_firmware.py -v
     pwsh -NoProfile -File TAS/pico/test_device.ps1

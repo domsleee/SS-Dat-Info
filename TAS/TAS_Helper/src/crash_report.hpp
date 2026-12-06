@@ -9,7 +9,8 @@ namespace crash {
 inline TasSharedState* g_state = nullptr;
 inline PVOID g_vectored = nullptr;
 inline LPTOP_LEVEL_EXCEPTION_FILTER g_previousFilter = nullptr;
-inline volatile LONG g_crashLatched = 0;
+inline volatile LONG g_writing = 0;
+inline volatile LONG g_fatalLatched = 0;
 
 inline crashrecord::ModuleTable g_modules[2];
 inline volatile LONG g_liveModules = 0;
@@ -51,10 +52,15 @@ struct UnhandledGuard {
     UnhandledGuard& operator=(const UnhandledGuard&) = delete;
 };
 
-static bool Record(const EXCEPTION_RECORD* er, uint32_t call) {
+static bool Record(const EXCEPTION_RECORD* er, uint32_t call, bool fatal) {
     auto* s = g_state;
     if (!s || !er) return false;
-    if (InterlockedCompareExchange(&g_crashLatched, 1, 0) != 0) return false;
+    if (InterlockedCompareExchange(&g_fatalLatched, 0, 0) != 0) return false;
+    if (InterlockedCompareExchange(&g_writing, 1, 0) != 0) return false;
+    if (InterlockedCompareExchange(&g_fatalLatched, 0, 0) != 0) {
+        InterlockedExchange(&g_writing, 0);
+        return false;
+    }
     const uint32_t address = (uint32_t)(uintptr_t)er->ExceptionAddress;
     s->crash_pid = GetCurrentProcessId();
     s->crash_code = er->ExceptionCode;
@@ -69,6 +75,8 @@ static bool Record(const EXCEPTION_RECORD* er, uint32_t call) {
     }
     MemoryBarrier();
     InterlockedIncrement((volatile LONG*)&s->crash_seq);
+    if (fatal) InterlockedExchange(&g_fatalLatched, 1);
+    InterlockedExchange(&g_writing, 0);
     return true;
 }
 
@@ -77,7 +85,7 @@ static LONG CALLBACK OnVectoredException(EXCEPTION_POINTERS* ep) {
     if (s && ep && ep->ExceptionRecord &&
         g_threadGameCall != TAS_GAME_CALL_NONE &&
         crashrecord::IsFault(ep->ExceptionRecord->ExceptionCode)) {
-        if (Record(ep->ExceptionRecord, g_threadGameCall)) {
+        if (Record(ep->ExceptionRecord, g_threadGameCall, false)) {
             g_threadRecordedFault = true;
         }
     }
@@ -87,8 +95,10 @@ static LONG CALLBACK OnVectoredException(EXCEPTION_POINTERS* ep) {
 static LONG WINAPI OnUnhandledException(EXCEPTION_POINTERS* ep) {
     if (g_inUnhandled) return EXCEPTION_CONTINUE_SEARCH;
     UnhandledGuard guard;
-    if (g_state && ep && ep->ExceptionRecord && !g_threadRecordedFault) {
-        Record(ep->ExceptionRecord, g_threadGameCall);
+    if (g_threadRecordedFault) {
+        InterlockedExchange(&g_fatalLatched, 1);
+    } else if (g_state && ep && ep->ExceptionRecord) {
+        Record(ep->ExceptionRecord, g_threadGameCall, true);
     }
     return g_previousFilter ? g_previousFilter(ep) : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -116,7 +126,8 @@ static void RefreshModules() {
 }
 
 inline void Install(TasSharedState* s) {
-    InterlockedExchange(&g_crashLatched, 0);
+    InterlockedExchange(&g_writing, 0);
+    InterlockedExchange(&g_fatalLatched, 0);
     g_state = s;
     RefreshModules();
     g_lastRefreshMs = GetTickCount64();

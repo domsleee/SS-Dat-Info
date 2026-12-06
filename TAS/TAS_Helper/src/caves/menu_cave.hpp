@@ -78,6 +78,7 @@ static void Publish(const char* screen, uint32_t selector, const char* doc) {
 }
 
 inline void Clear() {
+    g_screen[0] = 0;
     Publish("", 0xFFFFFFFFu, "");
 }
 
@@ -293,6 +294,7 @@ static void ExecuteCb(SafetyHookContext& ctx) {
     if (!s) return;
     const uint32_t uiMenu = (uint32_t)ctx.ecx;
     g_lastExecuteMs = GetTickCount64();
+    if (!g_screen[0]) Snapshot(uiMenu, true);
     const bool ran = ConsumeCommand(s, uiMenu);
     Snapshot(uiMenu, ran);
 }

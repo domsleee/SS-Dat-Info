@@ -81,9 +81,6 @@ pub fn get_display_config_resources_path() -> PathBuf {
     supreme_folder.join("Display_Config_Resources")
 }
 
-/// Inject TAS_Helper.dll into the running Supreme.exe process.
-/// Uses the shared Injector.exe in Display_Config_Resources, with TAS payload
-/// files located under Display_Config_Resources/TAS/.
 #[tauri::command]
 #[specta::specta]
 pub async fn run_tas_inject() -> Result<String, String> {
@@ -107,23 +104,17 @@ pub async fn run_tas_inject() -> Result<String, String> {
 
     let status = Command::new(&injector_path)
         .arg(&dll_path)
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .creation_flags(0x08000000)
         .current_dir(&tas_folder)
         .status()
         .map_err(|err| format!("Failed to spawn Injector: {err}"))?;
 
     if !status.success() {
-        // Non-zero also means a loaded DLL whose TAS_Initialize refused the
-        // process: Injector.log names the step, TAS_Helper.log the reason.
         return Err("Injector.exe failed.\nIs Supreme.exe running? If so, see \
              Display_Config_Resources\\Injector.log and TAS_Helper.log."
             .to_string());
     }
 
-    // Injector.exe propagates LoadLibrary/TAS_Initialize failures. Keep this
-    // independent readiness check as defense in depth: success means the DLL
-    // also created the expected protocol mapping, not merely that its entry
-    // point returned.
     if !wait_for_shared_memory("Local\\SupremeTAS", Duration::from_secs(5)) {
         return Err(
             "Injector.exe exited successfully, but TAS shared memory was not created. \
@@ -133,7 +124,6 @@ pub async fn run_tas_inject() -> Result<String, String> {
         );
     }
 
-    // Launch tas_ui.exe (SSB Interface) as a detached process
     launch_tas_ui(&tas_ui_path)?;
 
     Ok("TAS_Helper.dll injected".to_string())
@@ -153,7 +143,7 @@ fn launch_tas_ui(path: &std::path::Path) -> Result<(), String> {
     require_tas_ui(path)?;
     Command::new(path)
         .current_dir(path.parent().unwrap_or(std::path::Path::new(".")))
-        .creation_flags(0x00000008) // DETACHED_PROCESS
+        .creation_flags(0x00000008)
         .spawn()
         .map_err(|error| format!("Could not launch TAS UI at {}: {}. Check the installation and antivirus quarantine, then try again.", path.display(), error))?;
     Ok(())
@@ -172,15 +162,10 @@ mod launch_tests {
     }
 }
 
-/// Poll for a Windows named shared-memory section by attempting to open it
-/// with `OpenFileMappingW`. Returns true as soon as the mapping exists,
-/// false on timeout. Used to verify TAS_Helper.dll actually attached and
-/// initialised, rather than just trusting Injector.exe's exit code.
 fn wait_for_shared_memory(name: &str, timeout: Duration) -> bool {
     use std::ffi::c_void;
     use std::iter;
 
-    // Win32's own type names, so the FFI signatures read like the SDK headers.
     #[allow(clippy::upper_case_acronyms)]
     type HANDLE = *mut c_void;
     #[allow(clippy::upper_case_acronyms)]

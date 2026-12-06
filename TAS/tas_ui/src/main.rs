@@ -304,6 +304,8 @@ mod tests {
             };
         }
         s.gate_index = 12;
+        s.capture_ok = 1;
+        s.playback_pos = 82;
         for k in 0..90 {
             let y = if k < 30 { 0.0 } else { 1.0 };
             s.play_coords[12 + k] = [(10 + k) as f32, y, 0.0];

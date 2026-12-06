@@ -106,6 +106,7 @@ fn unedited_cont_splice_does_not_mask_real_splice_drift() {
             };
         }
         s.gate_index = 12;
+        s.capture_ok = 1;
         for k in 0..70 {
             s.play_coords[12 + k] = [(10 + k) as f32, 0.0, 0.0];
         }
@@ -145,4 +146,39 @@ fn unedited_cont_splice_does_not_mask_real_splice_drift() {
             .banner_visible(app.conn.shared.as_ref().unwrap().state()),
         "latched splice mismatch must survive subsequent REC frames after adoption"
     );
+}
+
+#[test]
+fn cont_splice_with_failed_capture_keeps_existing_trajectory() {
+    let mut app = crate::tests::test_app();
+    let mut shared = tas_shared::TasSharedMemoryClient::new_test_mapping();
+    {
+        let s = shared.state_mut();
+        s.arm_generation = 8;
+        s.recorded_count = 100;
+        for t in 0..100 {
+            s.rec_coords[t] = if t < 10 {
+                [1.0, 2.0, 3.0]
+            } else {
+                [t as f32, 0.0, 0.0]
+            };
+        }
+        s.gate_index = 12;
+        s.capture_ok = 0;
+        for k in 0..70 {
+            s.play_coords[12 + k] = [999.0, 999.0, 999.0];
+        }
+        s.playback_pos = 82;
+        s.segment_start_frame = 80;
+        s.mode = TasMode::Rec as u32;
+        s.continue_from_frame = 0;
+    }
+    app.conn.shared = Some(shared);
+    app.session.last_mode = TasMode::Play as u32;
+    app.session.pending = Some(crate::session::StartContext::Continue { splice: 80 });
+
+    app.track_mode_transitions();
+    let s = app.conn.shared.as_ref().unwrap().state();
+    assert_eq!(s.rec_coords[50], [50.0, 0.0, 0.0]);
+    assert_eq!(s.rec_coords[79], [79.0, 0.0, 0.0]);
 }

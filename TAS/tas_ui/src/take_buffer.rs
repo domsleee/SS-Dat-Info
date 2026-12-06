@@ -194,6 +194,9 @@ impl TakeBuffer {
     }
 
     pub(crate) fn adopt_replayed_prefix(state: &mut TasSharedState, splice: u32) {
+        if state.capture_ok == 0 {
+            return;
+        }
         let rec_gate = recording_gate(state);
         let live_gate = state.gate_index;
         if rec_gate == 0 || live_gate == 0 {
@@ -202,7 +205,8 @@ impl TakeBuffer {
         let (dst, src) = (rec_gate as usize, live_gate as usize);
         let n = (splice.saturating_sub(rec_gate) as usize)
             .min(state.rec_coords.len().saturating_sub(dst))
-            .min(state.play_coords.len().saturating_sub(src));
+            .min(state.play_coords.len().saturating_sub(src))
+            .min((state.playback_pos as usize).saturating_sub(src));
         state.rec_coords[dst..dst + n].copy_from_slice(&state.play_coords[src..src + n]);
     }
 }
