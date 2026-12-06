@@ -220,6 +220,7 @@ impl TasApp {
         let session = self.session.start(continue_from_frame, recorded_count);
         if session.kind == RecordingSessionKind::Rec {
             self.editor.detach();
+            self.view.timeline.reset_default();
         }
     }
 
@@ -296,6 +297,9 @@ impl TasApp {
         }
         self.history
             .clear_recovery_after_durable_persist(self.host.now(), &mut self.log_lines);
+        if self.view.continue_from_frame == 0 && recorded_count > 0 {
+            self.view.stage_continue_frame(recorded_count);
+        }
         true
     }
 }

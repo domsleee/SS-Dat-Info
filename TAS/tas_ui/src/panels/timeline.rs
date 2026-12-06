@@ -73,11 +73,18 @@ fn ruler_tick_step(span: u32, bar_width: f32) -> u32 {
     50000
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Eq, Default)]
 pub struct TimelineView {
     pub start: u32,
     pub end: u32,
     chosen: bool,
+    last_total: u32,
+}
+
+impl PartialEq for TimelineView {
+    fn eq(&self, other: &Self) -> bool {
+        self.start == other.start && self.end == other.end && self.chosen == other.chosen
+    }
 }
 
 impl TimelineView {
@@ -87,7 +94,12 @@ impl TimelineView {
             start,
             end,
             chosen: true,
+            last_total: 0,
         }
+    }
+
+    pub fn reset_default(&mut self) {
+        *self = Self::default();
     }
 
     pub fn fit(&mut self, total: u32) {
@@ -104,26 +116,35 @@ impl TimelineView {
         if total == 0 {
             self.start = 0;
             self.end = 0;
+            self.chosen = false;
+            self.last_total = 0;
             return;
         }
-        if total < self.span() {
+        let shrank = total < self.last_total;
+        self.last_total = total;
+        if shrank && total < self.span() {
             self.chosen = false;
         }
         if !self.chosen {
-            let want = total.min(DEFAULT_WINDOW);
-            self.end = (self.start + want).min(total);
-            self.start = self.end - want;
+            let extent = total.max(DEFAULT_WINDOW);
+            self.end = (self.start + DEFAULT_WINDOW).min(extent);
+            self.start = self.end.saturating_sub(DEFAULT_WINDOW);
             return;
         }
-        if self.end > total {
-            self.end = total;
+        let extent = if self.end > total {
+            total.max(DEFAULT_WINDOW)
+        } else {
+            total
+        };
+        if self.end > extent {
+            self.end = extent;
         }
         if self.start >= self.end {
             self.start = 0;
         }
-        let min_win = MIN_WINDOW.min(total);
+        let min_win = MIN_WINDOW.min(extent);
         if self.span() < min_win {
-            self.end = (self.start + min_win).min(total);
+            self.end = (self.start + min_win).min(extent);
             if self.span() < min_win {
                 self.start = self.end.saturating_sub(min_win);
             }
@@ -241,6 +262,8 @@ fn dragged_event(drag: &BlockDrag, pointer_x: f32, px_per_tick: f32, total: u32)
 pub struct TimelineEdit {
     pub selected: Option<InputEvent>,
     work: Vec<InputEvent>,
+    cached_runs: Vec<InputEvent>,
+    cached_key: Option<(u32, u32)>,
     drag: Option<BlockDrag>,
     field: Option<(InputEvent, InputEvent)>,
 }
@@ -251,6 +274,7 @@ pub struct TimelineProps {
     pub compact: bool,
     pub catchup_active: bool,
     pub aligned_bases: Option<(u32, u32)>,
+    pub timer_anchor: Option<u32>,
 }
 
 #[derive(Default)]
@@ -282,6 +306,7 @@ fn render_toolbar(
     props: &TimelineProps,
     outcome: &mut TimelineOutcome,
 ) {
+    let canvas_end = total.max(view.end);
     let render_actions = |ui: &mut egui::Ui, view: &mut TimelineView, out: &mut TimelineOutcome| {
         if total > 0 {
             let zoom_btn = |ui: &mut egui::Ui, label: &str, hover: &str| {
@@ -299,10 +324,10 @@ fn render_toolbar(
                 view.fit(total);
             }
             if zoom_btn(ui, "\u{2212}", "Zoom out (-)").clicked() {
-                view.zoom_center(1.35, Some(total));
+                view.zoom_center(1.35, Some(canvas_end));
             }
             if zoom_btn(ui, "+", "Zoom in (+)").clicked() {
-                view.zoom_center(0.72, Some(total));
+                view.zoom_center(0.72, Some(canvas_end));
             }
         }
         if props.watching_script {
@@ -329,7 +354,7 @@ fn render_toolbar(
     };
 
     let range_text = (total > 0).then(|| {
-        let zoom = total as f32 / view.span().max(1) as f32;
+        let zoom = canvas_end as f32 / view.span().max(1) as f32;
         format!(
             "{} – {}  ({:.2}×)",
             format_game_time(view.start, timer_anchor),
@@ -389,14 +414,14 @@ fn render_toolbar(
                         .on_hover_text("Zoom in (+)")
                         .clicked()
                     {
-                        view.zoom_center(0.72, Some(total));
+                        view.zoom_center(0.72, Some(canvas_end));
                     }
                     if ui
                         .add(egui::Button::new("\u{2212}").min_size(egui::vec2(24.0, 22.0)))
                         .on_hover_text("Zoom out (-)")
                         .clicked()
                     {
-                        view.zoom_center(1.35, Some(total));
+                        view.zoom_center(1.35, Some(canvas_end));
                     }
                     if ui
                         .add(egui::Button::new("Fit").min_size(egui::vec2(30.0, 22.0)))
@@ -460,20 +485,32 @@ pub fn show(
         }
 
         view.clamp(total);
-        let timer_anchor = game_timer_anchor(state, take_level);
+        let canvas_end = total.max(view.end);
+        let timer_anchor = props
+            .timer_anchor
+            .unwrap_or_else(|| game_timer_anchor(state, take_level));
 
         let active_tick = active_timeline_tick(state, props.aligned_bases);
         if let Some((pos, _)) = active_tick {
-            view.follow(pos as u32, total);
+            view.follow(pos as u32, canvas_end);
         }
         if !editable {
             edit.drag = None;
             edit.field = None;
         }
 
-        let runs = runs_from_log(&state.input_log, total);
-        if editable && edit.drag.is_none() {
-            edit.work = runs.clone();
+        let n = (total as usize).min(state.input_log.len());
+        let cache_key = (total, crc32fast::hash(&state.input_log[..n]));
+        let runs_changed = edit.cached_key != Some(cache_key);
+        if runs_changed {
+            edit.cached_runs = runs_from_log(&state.input_log, total);
+            edit.cached_key = Some(cache_key);
+        }
+        if editable
+            && edit.drag.is_none()
+            && (runs_changed || edit.work.len() != edit.cached_runs.len())
+        {
+            edit.work.clone_from(&edit.cached_runs);
         }
 
         render_toolbar(ui, total, editable, timer_anchor, view, props, &mut outcome);
@@ -520,7 +557,7 @@ pub fn show(
                     outcome.wheel_used = true;
                     let dt = (-pan_px / bar_width * view.span().max(1) as f32).round() as i64;
                     if dt != 0 {
-                        view.pan(dt, total);
+                        view.pan(dt, canvas_end);
                     }
                 } else if scroll.y.abs() > 0.0 {
                     outcome.wheel_used = true;
@@ -528,7 +565,7 @@ pub fn show(
                     let cursor_tick = view.start as f32 + frac * view.span().max(1) as f32;
                     let steps = (scroll.y / 40.0).clamp(-3.0, 3.0);
                     let factor = 0.85_f32.powf(steps);
-                    view.zoom_at(cursor_tick, factor, total);
+                    view.zoom_at(cursor_tick, factor, canvas_end);
                 }
             }
             ui.ctx().input_mut(|i| {
@@ -551,7 +588,7 @@ pub fn show(
             if middle_pan_dx.abs() > 0.0 {
                 let dt = (-middle_pan_dx / bar_width * view.span().max(1) as f32).round() as i64;
                 if dt != 0 {
-                    view.pan(dt, total);
+                    view.pan(dt, canvas_end);
                 }
             }
         }
@@ -690,20 +727,37 @@ pub fn show(
             tick_i += step as i64;
         }
 
-        if continue_tick > 0 && continue_tick < ve {
+        if continue_tick > 0 && continue_tick < total && continue_tick < ve {
             let x0 = if continue_tick <= vs {
                 bar_left
             } else {
                 to_px(continue_tick)
             };
-            let post_rect = egui::Rect::from_min_max(
-                egui::pos2(x0, rows_top),
+            let x1 = to_px(total.min(ve));
+            if x1 > x0 {
+                let post_rect =
+                    egui::Rect::from_min_max(egui::pos2(x0, rows_top), egui::pos2(x1, rows_bottom));
+                painter.rect_filled(
+                    post_rect,
+                    0.0,
+                    egui::Color32::from_rgba_unmultiplied(76, 141, 246, 13),
+                );
+            }
+        }
+        if total < ve {
+            let x_end = to_px(total);
+            let unwritten = egui::Rect::from_min_max(
+                egui::pos2(x_end, rows_top),
                 egui::pos2(bar_right, rows_bottom),
             );
             painter.rect_filled(
-                post_rect,
+                unwritten,
                 0.0,
-                egui::Color32::from_rgba_unmultiplied(76, 141, 246, 13),
+                egui::Color32::from_rgba_unmultiplied(8, 10, 15, 115),
+            );
+            painter.line_segment(
+                [egui::pos2(x_end, rows_top), egui::pos2(x_end, rows_bottom)],
+                egui::Stroke::new(1.0_f32, theme::BORDER),
             );
         }
 
@@ -850,7 +904,15 @@ pub fn show(
                     egui::pos2(bar_left, y + BLOCK_INSET),
                     egui::vec2(bar_width, row_h - 2.0 * BLOCK_INSET),
                 );
-                paint_runs(&painter, &runs, bit, color, lane, view.start, view.end);
+                paint_runs(
+                    &painter,
+                    &edit.cached_runs,
+                    bit,
+                    color,
+                    lane,
+                    view.start,
+                    view.end,
+                );
             }
         }
 
@@ -906,11 +968,13 @@ pub fn show(
             }
         }
 
+        let playhead_color = |mode: TasMode| theme::mode_color(mode, props.catchup_active);
+
         if let Some((tick, mode)) = active_tick {
             let tick = tick as u32;
             if tick >= view.start && tick < view.end {
                 let px = to_px(tick);
-                let color = theme::mode_color(mode, props.catchup_active);
+                let color = playhead_color(mode);
                 let hi = egui::Rect::from_min_max(
                     egui::pos2((px - 2.5).max(bar_left), rows_top),
                     egui::pos2((px + 2.5).min(bar_right), rows_bottom),
@@ -991,14 +1055,15 @@ pub fn show(
 
         brush(
             ui,
-            &runs,
+            &edit.cached_runs,
             view,
+            canvas_end,
             total,
             width,
             label_width,
             narrow_gutter,
             continue_tick,
-            active_tick.map(|(t, m)| (t as u32, theme::mode_color(m, props.catchup_active))),
+            active_tick.map(|(t, m)| (t as u32, playhead_color(m))),
         );
 
         ui.add_space(6.0);
@@ -1194,6 +1259,7 @@ fn brush(
     runs: &[InputEvent],
     view: &mut TimelineView,
     total: u32,
+    recorded_end: u32,
     width: f32,
     inset: f32,
     narrow_gutter: bool,
@@ -1243,6 +1309,25 @@ fn brush(
     let inner_w = (brush_rect.width() - 6.0).max(1.0);
     let inner_right = inner_left + inner_w;
     let ppt = inner_w / total as f32;
+
+    if recorded_end < total {
+        let rx = (inner_left + recorded_end as f32 * ppt).clamp(inner_left, inner_right);
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(rx, brush_rect.top() + 1.0),
+                egui::pos2(inner_right, brush_rect.bottom() - 1.0),
+            ),
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(8, 10, 15, 110),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(rx, brush_rect.top() + 2.0),
+                egui::pos2(rx, brush_rect.bottom() - 2.0),
+            ],
+            egui::Stroke::new(1.0_f32, theme::BORDER),
+        );
+    }
 
     if continue_tick <= total {
         let cx = (inner_left + continue_tick as f32 * ppt).clamp(inner_left, inner_right);
@@ -1743,12 +1828,12 @@ mod tests {
     }
 
     #[test]
-    fn default_view_grows_with_a_new_recording_until_the_user_zooms() {
+    fn default_view_starts_at_one_minute_until_the_user_zooms() {
         let mut v = TimelineView::default();
         v.clamp(10);
-        assert_eq!((v.start, v.end), (0, 10));
+        assert_eq!((v.start, v.end), (0, DEFAULT_WINDOW));
         v.clamp(3000);
-        assert_eq!((v.start, v.end), (0, 3000));
+        assert_eq!((v.start, v.end), (0, DEFAULT_WINDOW));
         v.clamp(10_000);
         assert_eq!((v.start, v.end), (0, DEFAULT_WINDOW));
 
@@ -1760,8 +1845,8 @@ mod tests {
         v.clamp(20);
         assert_eq!(
             (v.start, v.end),
-            (0, 20),
-            "a new, shorter recording starts over"
+            (0, DEFAULT_WINDOW),
+            "a new, shorter recording resets to the 1:00 default window"
         );
     }
 

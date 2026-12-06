@@ -456,7 +456,7 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
                     } else {
                         (
                             "Now",
-                            format!("Set From to current playback tick ({snap_target}t)"),
+                            format!("Set From to current playback tick ({snap_target}t)  (F8)"),
                         )
                     };
                     ui.scope(|ui| {

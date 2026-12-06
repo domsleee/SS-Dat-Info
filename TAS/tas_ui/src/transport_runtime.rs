@@ -329,7 +329,7 @@ impl TransportRuntime {
                     if !controller.needs_tight_polling() || host.now() >= spin_until {
                         return Some(CycleEvent::Yielded);
                     }
-                    host.wait(Duration::from_millis(3));
+                    host.wait(Duration::from_millis(1));
                 }
                 StepOutcome::Reroll { attempt, observed } => {
                     let mismatch = observed

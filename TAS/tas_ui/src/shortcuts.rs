@@ -1,12 +1,15 @@
 use eframe::egui;
 use tas_shared::TasCommand;
 
-use crate::panels::transport;
+use crate::panels::{status, timeline, transport};
 use crate::{win32, TasApp};
 
-pub(crate) fn compute_global_key_edges(now: [bool; 4], prev: &mut [bool; 4]) -> [bool; 4] {
-    let mut edges = [false; 4];
-    for i in 0..4 {
+pub(crate) fn compute_global_key_edges<const N: usize>(
+    now: [bool; N],
+    prev: &mut [bool; N],
+) -> [bool; N] {
+    let mut edges = [false; N];
+    for i in 0..N {
         edges[i] = now[i] && !prev[i];
         prev[i] = now[i];
     }
@@ -14,11 +17,48 @@ pub(crate) fn compute_global_key_edges(now: [bool; 4], prev: &mut [bool; 4]) -> 
 }
 
 impl TasApp {
+    pub(crate) fn mark_continue_frame(&mut self, source: &str) -> Vec<transport::Action> {
+        let Some(shared) = self.conn.shared.as_ref() else {
+            return vec![transport::Action::Log(format!(
+                "{source} ignored: not connected to the game"
+            ))];
+        };
+        let state = shared.state();
+        let recorded = state.recorded_count;
+        if recorded == 0 {
+            return vec![transport::Action::Log(format!(
+                "{source} ignored: nothing is recorded"
+            ))];
+        }
+        let aligned_bases = {
+            let (pb, rb) = self.view.drift.tracker.window.bases();
+            (rb > 0).then_some((pb as u32, rb as u32))
+        };
+        let tick = match state.mode_enum() {
+            tas_shared::TasMode::Play => status::recorded_playback_tick(state, aligned_bases),
+            tas_shared::TasMode::Rec | tas_shared::TasMode::Off => recorded,
+        }
+        .min(recorded);
+        let timer_anchor = self.current_timer_anchor();
+        let time_str = timeline::format_game_time(tick, timer_anchor);
+        vec![
+            transport::Action::SetContinueFrame(tick),
+            transport::Action::Log(format!("{source}: From = {tick}t ({time_str})")),
+        ]
+    }
+
     pub(crate) fn poll_global_shortcuts(&mut self) -> Vec<transport::Action> {
-        let now: [bool; 4] = [win32::VK_F9, win32::VK_F10, win32::VK_F11, win32::VK_F12]
-            .map(|vk| self.host.key_is_down(vk));
-        let [f9, f10, f11, f12] = compute_global_key_edges(now, &mut self.view.prev_global_keys);
-        if !(f9 || f10 || f11 || f12) {
+        let now: [bool; 5] = [
+            win32::VK_F8,
+            win32::VK_F9,
+            win32::VK_F10,
+            win32::VK_F11,
+            win32::VK_F12,
+        ]
+        .map(|vk| self.host.key_is_down(vk));
+        let [f8, f9, f10, f11, f12] =
+            compute_global_key_edges(now, &mut self.view.prev_global_keys);
+        if !(f8 || f9 || f10 || f11 || f12) {
             return Vec::new();
         }
 
@@ -30,6 +70,9 @@ impl TasApp {
         }
 
         let mut actions = Vec::new();
+        if f8 {
+            actions.extend(self.mark_continue_frame("Global F8 (in-game)"));
+        }
         if f9 {
             actions.extend(self.shortcut_arm("Global F9 (in-game): REC", TasCommand::ArmRec));
         }
@@ -120,6 +163,10 @@ impl TasApp {
                     actions.push(transport::Action::Log("Shortcut: F5 restart".into()));
                     actions.push(transport::Action::Send(TasCommand::Restart));
                 }
+            }
+
+            if input.key_pressed(egui::Key::F8) {
+                actions.extend(self.mark_continue_frame("Shortcut: F8"));
             }
 
             if input.key_pressed(egui::Key::F9) {

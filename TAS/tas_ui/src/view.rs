@@ -13,10 +13,11 @@ pub(crate) struct View {
     pub(crate) continue_from_frame: u32,
     pub(crate) continue_from_text: String,
     pub(crate) drift: DriftView,
-    pub(crate) prev_global_keys: [bool; 4],
+    pub(crate) prev_global_keys: [bool; 5],
     pub(crate) show_shortcuts: bool,
     pub(crate) timeline_hovered: bool,
     pub(crate) timeline_scroll_lock_until: f64,
+    timer_anchor_cache: Option<(u32, Option<String>, [u32; 3], u32)>,
 }
 
 impl Default for View {
@@ -26,10 +27,11 @@ impl Default for View {
             continue_from_frame: 0,
             continue_from_text: "0".to_string(),
             drift: DriftView::default(),
-            prev_global_keys: [false; 4],
+            prev_global_keys: [false; 5],
             show_shortcuts: false,
             timeline_hovered: false,
             timeline_scroll_lock_until: 0.0,
+            timer_anchor_cache: None,
         }
     }
 }
@@ -224,6 +226,28 @@ impl TasApp {
         })
     }
 
+    fn cached_timer_anchor(&mut self, timeline_level: Option<&str>) -> u32 {
+        let Some(shared) = self.conn.shared.as_ref() else {
+            return 0;
+        };
+        let state = shared.state();
+        let count = state.recorded_count;
+        if count == 0 {
+            self.view.timer_anchor_cache = None;
+            return 0;
+        }
+        let spawn = state.rec_coords[0].map(f32::to_bits);
+        if let Some((c, ref lvl, sp, anchor)) = self.view.timer_anchor_cache {
+            if c == count && lvl.as_deref() == timeline_level && sp == spawn {
+                return anchor;
+            }
+        }
+        let anchor = timeline::game_timer_anchor(state, timeline_level);
+        self.view.timer_anchor_cache =
+            Some((count, timeline_level.map(str::to_owned), spawn, anchor));
+        anchor
+    }
+
     fn is_compact_viewport(&self, ctx: &egui::Context) -> bool {
         self.settings.compact_layout || ctx.screen_rect().width() < 960.0
     }
@@ -312,14 +336,13 @@ impl TasApp {
                             ui.label("CONT catch-up");
                             ui.add(
                                 egui::DragValue::new(&mut self.settings.cont_catchup_speed)
-                                    .range(1.0..=384.0)
+                                    .range(1.0..=1024.0)
                                     .prefix("\u{00D7}")
-                                    .speed(1.0),
+                                    .speed(2.0),
                             )
                             .on_hover_text(
-                                "CONT catch-up replay speed. ~256× ≈ the game's physics \
-                                 ceiling (~80× effective); the F5 restart is separate and \
-                                 unaffected.",
+                                "CONT catch-up replay speed (up to ×1024; DLL runs up to \
+                                 512 ticks per frame during fast-forward).",
                             );
                         });
                     });
@@ -429,6 +452,7 @@ impl TasApp {
                     .spacing([18.0, 5.0])
                     .show(ui, |ui| {
                         for (keys, desc) in [
+                            ("F8", "Mark current tick as From (also in-game)"),
                             ("F12", "Continue from staged frame (also in-game)"),
                             ("F10", "Play current take (also in-game)"),
                             ("F9", "Record fresh take (also in-game)"),
@@ -793,7 +817,8 @@ impl TasApp {
                         let allow_undo_step =
                             !history::rows_hidden(&self.history.list, in_menu, game_flag);
 
-                        let timer_anchor = self.current_timer_anchor();
+                        let timeline_level_pre = self.current_timeline_level();
+                        let timer_anchor = self.cached_timer_anchor(timeline_level_pre.as_deref());
                         let cycle_running = self.transport.is_running();
                         let catchup_active = self.transport.resume_speed.is_some();
 
@@ -848,23 +873,31 @@ impl TasApp {
                             Vec::new()
                         };
 
+                        let cmds_empty = cmds.is_empty();
                         for cmd in cmds {
                             self.apply_transport_action(cmd);
                         }
 
-                        let timeline_level = self.current_timeline_level();
+                        let (timeline_level, post_anchor) = if cmds_empty {
+                            (timeline_level_pre, timer_anchor)
+                        } else {
+                            let lvl = self.current_timeline_level();
+                            let anc = self.cached_timer_anchor(lvl.as_deref());
+                            (lvl, anc)
+                        };
                         self.view.timeline_hovered = false;
                         if let Some(ref shared) = self.conn.shared {
                             ui.add_space(if compact { 6.0 } else { 8.0 });
 
                             let state = shared.state();
                             let cycle_status = self.transport.status_label();
+                            let catchup_now = self.transport.resume_speed.is_some();
                             status::status_card(
                                 ui,
                                 state,
                                 &status::StatusProps {
                                     in_game: arming_allowed,
-                                    catchup_active: self.transport.resume_speed.is_some(),
+                                    catchup_active: catchup_now,
                                     cont_catchup_speed: self.settings.cont_catchup_speed,
                                     cycle_status,
                                     finished_at_tick: self.session.finish.at_tick,
@@ -895,8 +928,9 @@ impl TasApp {
                                 &timeline::TimelineProps {
                                     watching_script: self.editor.script_watch.is_some(),
                                     compact,
-                                    catchup_active: self.transport.resume_speed.is_some(),
+                                    catchup_active: catchup_now,
                                     aligned_bases,
+                                    timer_anchor: Some(post_anchor),
                                 },
                             );
                             self.view.timeline_hovered = tl_outcome.hovered;
@@ -961,6 +995,10 @@ impl TasApp {
     }
 
     pub(crate) fn schedule_repaint(&self, ctx: &egui::Context) {
+        if self.transport.is_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(4));
+            return;
+        }
         let mode_active = self
             .conn
             .shared
@@ -975,8 +1013,10 @@ impl TasApp {
             } else {
                 500
             }
-        } else if mode_active || cycle_ticking {
+        } else if mode_active {
             33
+        } else if cycle_ticking {
+            100
         } else {
             250
         };

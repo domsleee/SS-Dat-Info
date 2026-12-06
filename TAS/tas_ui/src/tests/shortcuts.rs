@@ -75,6 +75,22 @@ fn shortcut_f11_and_space_stop() {
 }
 
 #[test]
+fn shortcut_f8_marks_current_playback_tick_as_continue_from() {
+    let mut app = idle_in_level_app(200);
+    {
+        let s = app.conn.shared.as_mut().unwrap().state_mut();
+        s.mode = TasMode::Play as u32;
+        s.playback_pos = 135;
+    }
+    let actions = press_key(&mut app, Key::F8, Modifiers::NONE);
+    assert!(matches!(
+        actions.first(),
+        Some(transport::Action::SetContinueFrame(135))
+    ));
+    assert!(action_has_log(&actions, "From = 135t"));
+}
+
+#[test]
 fn shortcut_f12_arms_continue() {
     let mut app = idle_in_level_app(100);
     app.view.continue_from_text = "50".into();

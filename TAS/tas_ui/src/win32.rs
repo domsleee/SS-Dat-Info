@@ -1,6 +1,7 @@
 #![allow(clippy::upper_case_acronyms)]
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 type HANDLE = *mut c_void;
 type HWND = *mut c_void;
@@ -8,11 +9,16 @@ type DWORD = u32;
 type BOOL = i32;
 
 const TH32CS_SNAPPROCESS: DWORD = 0x0000_0002;
+const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
+const STILL_ACTIVE: DWORD = 259;
 const MAX_PATH: usize = 260;
 const INVALID_HANDLE_VALUE: HANDLE = -1isize as *mut c_void;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: DWORD = 20;
 const SW_RESTORE: i32 = 9;
 
+static CACHED_SUPREME_PID: AtomicU32 = AtomicU32::new(0);
+
+pub const VK_F8: i32 = 0x77;
 pub const VK_F9: i32 = 0x78;
 pub const VK_F10: i32 = 0x79;
 pub const VK_F11: i32 = 0x7A;
@@ -36,6 +42,8 @@ extern "system" {
     fn CreateToolhelp32Snapshot(flags: DWORD, pid: DWORD) -> HANDLE;
     fn Process32FirstW(snap: HANDLE, entry: *mut ProcessEntry32W) -> BOOL;
     fn Process32NextW(snap: HANDLE, entry: *mut ProcessEntry32W) -> BOOL;
+    fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
+    fn GetExitCodeProcess(handle: HANDLE, exit_code: *mut DWORD) -> BOOL;
     fn CloseHandle(h: HANDLE) -> BOOL;
     fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
     fn IsIconic(hwnd: HWND) -> BOOL;
@@ -51,8 +59,30 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code: DWORD = 0;
+        let ok = GetExitCodeProcess(handle, &mut code) != 0 && code == STILL_ACTIVE;
+        CloseHandle(handle);
+        ok
+    }
+}
+
 pub fn find_supreme_pid() -> Option<u32> {
-    find_process_pid(&["Supreme.exe", "Supreme_v1.035.exe"])
+    let cached = CACHED_SUPREME_PID.load(Ordering::Relaxed);
+    if is_pid_alive(cached) {
+        return Some(cached);
+    }
+    let found = find_process_pid(&["Supreme.exe", "Supreme_v1.035.exe"]);
+    CACHED_SUPREME_PID.store(found.unwrap_or(0), Ordering::Relaxed);
+    found
 }
 
 fn utf16_eq_ignore_ascii_case(a: &[u16], b: &[u16]) -> bool {

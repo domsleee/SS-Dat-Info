@@ -131,31 +131,36 @@ pub fn show(ui: &mut egui::Ui, log: &mut UiLog, show_dll: &mut bool) {
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::symmetric(8.0, 5.0))
         .show(ui, |ui| {
+            let visible: Vec<&str> = log
+                .lines()
+                .iter()
+                .filter(|line| *show_dll || !is_dll_noise(line))
+                .map(String::as_str)
+                .collect();
+            if visible.is_empty() {
+                ui.label(
+                    egui::RichText::new("No log entries yet.")
+                        .size(11.0)
+                        .color(theme::TEXT_MUTED),
+                );
+                return;
+            }
+            let row_h = 15.0;
             egui::ScrollArea::vertical()
                 .id_salt("log_scroll")
                 .stick_to_bottom(true)
                 .auto_shrink(false)
-                .show(ui, |ui| {
+                .show_rows(ui, row_h, visible.len(), |ui, range| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    let mut any = false;
-                    for line in log
-                        .lines()
-                        .iter()
-                        .filter(|line| *show_dll || !is_dll_noise(line))
-                    {
-                        any = true;
-                        ui.label(
-                            egui::RichText::new(line)
-                                .monospace()
-                                .size(10.5)
-                                .color(line_color(line)),
-                        );
-                    }
-                    if !any {
-                        ui.label(
-                            egui::RichText::new("No log entries yet.")
-                                .size(11.0)
-                                .color(theme::TEXT_MUTED),
+                    for &line in &visible[range] {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(line)
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(line_color(line)),
+                            )
+                            .truncate(),
                         );
                     }
                 });

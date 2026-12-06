@@ -45,6 +45,7 @@ fn main() -> eframe::Result {
     }
 
     let options = eframe::NativeOptions {
+        vsync: false,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 700.0])
             .with_min_inner_size([720.0, 460.0]),
@@ -60,6 +61,31 @@ fn main() -> eframe::Result {
                     win32::set_dark_title_bar(h.hwnd.get() as *mut std::ffi::c_void);
                 }
             }
+            let wakeup_ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let mut prev = [false; 5];
+                let vks = [
+                    win32::VK_F8,
+                    win32::VK_F9,
+                    win32::VK_F10,
+                    win32::VK_F11,
+                    win32::VK_F12,
+                ];
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                    let mut edge = false;
+                    for i in 0..5 {
+                        let down = win32::key_is_down(vks[i]);
+                        if down && !prev[i] {
+                            edge = true;
+                        }
+                        prev[i] = down;
+                    }
+                    if edge {
+                        wakeup_ctx.request_repaint();
+                    }
+                }
+            });
             Ok(Box::new(TasApp::new()))
         }),
     )

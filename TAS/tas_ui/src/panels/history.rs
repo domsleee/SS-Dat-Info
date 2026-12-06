@@ -1,9 +1,126 @@
+use std::sync::Arc;
+
 use chrono::{Local, NaiveDate};
 use eframe::egui;
 
 use crate::panels::timeline::format_game_time;
 use crate::recording::{HistoryEntry, HistoryEntryKind, RecordingHistory};
 use crate::theme;
+
+const HEADER_H: f32 = 22.0;
+const ROW_H: f32 = 28.0;
+const ROW_GAP: f32 = 3.0;
+
+#[derive(Clone, Copy)]
+enum DisplayItem {
+    Header {
+        date: NaiveDate,
+        y: f32,
+    },
+    Row {
+        idx: usize,
+        entry_id: u64,
+        y: f32,
+        header_y: f32,
+    },
+}
+
+impl DisplayItem {
+    fn y(self) -> f32 {
+        match self {
+            Self::Header { y, .. } | Self::Row { y, .. } => y,
+        }
+    }
+
+    fn height(self) -> f32 {
+        match self {
+            Self::Header { .. } => HEADER_H,
+            Self::Row { .. } => ROW_H,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LayoutKey {
+    revision: u64,
+    entry_count: usize,
+    level_filter: Option<String>,
+    resolving: bool,
+    today: NaiveDate,
+}
+
+#[derive(Clone)]
+struct CachedLayout {
+    key: LayoutKey,
+    items: Arc<Vec<DisplayItem>>,
+    total_h: f32,
+    newest: Option<u64>,
+}
+
+fn build_layout(
+    history: &RecordingHistory,
+    level_filter: Option<&str>,
+    resolving: bool,
+    key: LayoutKey,
+) -> CachedLayout {
+    let entries = history.entries();
+    let mut visible: Vec<(usize, &HistoryEntry)> = if resolving {
+        Vec::new()
+    } else {
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| match (level_filter, e.level.as_deref()) {
+                (Some(want), Some(have)) => want == have,
+                _ => true,
+            })
+            .collect()
+    };
+    let newest = visible.iter().map(|(_, e)| e.entry_id).max();
+    visible.sort_by(|(a_idx, a), (b_idx, b)| {
+        b.created_at
+            .date_naive()
+            .cmp(&a.created_at.date_naive())
+            .then_with(|| b.pinned.cmp(&a.pinned))
+            .then_with(|| b.created_at.cmp(&a.created_at))
+            .then_with(|| b_idx.cmp(a_idx))
+    });
+    let mut items = Vec::with_capacity(visible.len() + 8);
+    let mut y = 0.0_f32;
+    let mut last_date: Option<NaiveDate> = None;
+    let mut header_y = 0.0_f32;
+    for (idx, entry) in visible {
+        let entry_date = entry.created_at.date_naive();
+        if last_date != Some(entry_date) {
+            if !items.is_empty() {
+                y += ROW_GAP;
+            }
+            header_y = y;
+            items.push(DisplayItem::Header {
+                date: entry_date,
+                y,
+            });
+            y += HEADER_H;
+            last_date = Some(entry_date);
+        }
+        if !items.is_empty() {
+            y += ROW_GAP;
+        }
+        items.push(DisplayItem::Row {
+            idx,
+            entry_id: entry.entry_id,
+            y,
+            header_y,
+        });
+        y += ROW_H;
+    }
+    CachedLayout {
+        key,
+        items: Arc::new(items),
+        total_h: y,
+        newest,
+    }
+}
 
 pub enum HistoryAction {
     Restore(usize),
@@ -143,98 +260,30 @@ pub fn show(
 
     let rename_key = egui::Id::new("history_rename_state");
     let mut edit: Option<(u64, String)> = ui.data_mut(|d| d.get_temp(rename_key));
-    let mut current_visible = false;
 
-    egui::ScrollArea::vertical()
-        .id_salt("history_runs")
-        .animated(false)
-        .auto_shrink([false, false])
-        .drag_to_scroll(false)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            let entries = history.entries();
-            let mut visible: Vec<(usize, &HistoryEntry)> = entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| {
-                    if resolving {
-                        return false;
-                    }
-                    match (&level_filter, &e.level) {
-                        (Some(want), Some(have)) => want == have,
-                        _ => true,
-                    }
-                })
-                .collect();
-            if visible.is_empty() && !resolving {
-                theme::well_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(
-                        egui::RichText::new("No history for this track yet.")
-                            .size(11.5)
-                            .color(theme::TEXT_SECONDARY),
-                    );
-                });
-            }
-            let newest = visible.iter().map(|(_, e)| e.entry_id).max();
-            let seen_key = ui.id().with("newest_history_entry");
-            let previous: Option<u64> = ui.data(|d| d.get_temp(seen_key));
-            let reveal = newest.filter(|id| previous.is_some_and(|seen| *id > seen));
-            if let Some(id) = newest {
-                ui.data_mut(|d| d.insert_temp(seen_key, id));
-            }
-            visible.sort_by(|(a_idx, a), (b_idx, b)| {
-                b.created_at
-                    .date_naive()
-                    .cmp(&a.created_at.date_naive())
-                    .then_with(|| b.pinned.cmp(&a.pinned))
-                    .then_with(|| b.created_at.cmp(&a.created_at))
-                    .then_with(|| b_idx.cmp(a_idx))
-            });
-
-            let mut last_date: Option<NaiveDate> = None;
-            let mut day_header: Option<egui::Rect> = None;
-            for (idx, entry) in visible {
-                let entry_date = entry.created_at.date_naive();
-                if last_date != Some(entry_date) {
-                    day_header = Some(render_day_header(ui, entry_date, today, yesterday));
-                    last_date = Some(entry_date);
-                }
-                let is_current = current == Some(idx);
-                if is_current {
-                    current_visible = true;
-                }
-                let row = render_row(
-                    ui,
-                    entry,
-                    idx,
-                    is_current,
-                    &mut edit,
-                    &mut actions,
-                    (history.live_physics(), history.live_rider()),
-                );
-                if reveal == Some(entry.entry_id) {
-                    let span = day_header.map_or(row.rect, |header| header.union(row.rect));
-                    let target = if span.height() > ui.clip_rect().height() {
-                        row.rect
-                    } else {
-                        span
-                    };
-                    ui.scroll_to_rect(target, Some(egui::Align::Min));
-                    ui.ctx().request_repaint();
-                }
-            }
-
-            let remaining = ui.available_height().max(40.0);
-            let (rect, response) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), remaining),
-                egui::Sense::click(),
-            );
-            let _ = rect;
-            if response.clicked() {
-                actions.push(HistoryAction::ClearSelection);
-            }
+    let layout_key = LayoutKey {
+        revision: history.revision(),
+        entry_count: history.len(),
+        level_filter: level_filter.clone(),
+        resolving,
+        today,
+    };
+    let cache_id = ui.id().with("history_layout_cache");
+    let cached = ui
+        .data(|d| d.get_temp::<CachedLayout>(cache_id))
+        .filter(|c| c.key == layout_key)
+        .unwrap_or_else(|| {
+            let built = build_layout(history, level_filter.as_deref(), resolving, layout_key);
+            ui.data_mut(|d| d.insert_temp(cache_id, built.clone()));
+            built
         });
+
+    let current_visible = current.is_some_and(|c| {
+        cached
+            .items
+            .iter()
+            .any(|item| matches!(*item, DisplayItem::Row { idx, .. } if idx == c))
+    });
 
     if edit.is_none()
         && current_visible
@@ -246,6 +295,115 @@ pub fn show(
             ui.memory_mut(|m| m.request_focus(egui::Id::new(("hist_rename", e.entry_id))));
         }
     }
+
+    egui::ScrollArea::vertical()
+        .id_salt("history_runs")
+        .animated(false)
+        .auto_shrink([false, false])
+        .drag_to_scroll(false)
+        .show_viewport(ui, |ui, viewport| {
+            let entries = history.entries();
+            if cached.items.is_empty() && !resolving {
+                theme::well_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new("No history for this track yet.")
+                            .size(11.5)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                });
+                return;
+            }
+            let newest = cached.newest;
+            let seen_key = ui.id().with("newest_history_entry");
+            let previous: Option<u64> = ui.data(|d| d.get_temp(seen_key));
+            let reveal = newest.filter(|id| previous.is_some_and(|seen| *id > seen));
+            if let Some(id) = newest {
+                ui.data_mut(|d| d.insert_temp(seen_key, id));
+            }
+
+            let avail_w = ui.available_width().max(1.0);
+            let content_h = (cached.total_h + 40.0).max(viewport.height());
+            let (canvas_rect, _) =
+                ui.allocate_exact_size(egui::vec2(avail_w, content_h), egui::Sense::hover());
+            let origin = canvas_rect.min;
+
+            let view_top = (viewport.min.y - 40.0).max(0.0);
+            let view_bot = viewport.max.y + 40.0;
+            let first = cached
+                .items
+                .partition_point(|item| item.y() + item.height() < view_top);
+
+            for item in &cached.items[first..] {
+                if item.y() > view_bot {
+                    break;
+                }
+                let rect = egui::Rect::from_min_size(
+                    origin + egui::vec2(0.0, item.y()),
+                    egui::vec2(avail_w, item.height()),
+                );
+                match *item {
+                    DisplayItem::Header { date, .. } => {
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            render_day_header(ui, date, today, yesterday);
+                        });
+                    }
+                    DisplayItem::Row { idx, .. } => {
+                        if let Some(entry) = entries.get(idx) {
+                            let is_current = current == Some(idx);
+                            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
+                                render_row(
+                                    ui,
+                                    entry,
+                                    idx,
+                                    is_current,
+                                    &mut edit,
+                                    &mut actions,
+                                    (history.live_physics(), history.live_rider()),
+                                );
+                            });
+                        }
+                    }
+                }
+            }
+
+            if let Some(reveal_id) = reveal {
+                if let Some(DisplayItem::Row { y, header_y, .. }) = cached.items.iter().find(|item| {
+                    matches!(**item, DisplayItem::Row { entry_id, .. } if entry_id == reveal_id)
+                }) {
+                    let row_rect = egui::Rect::from_min_size(
+                        origin + egui::vec2(0.0, *y),
+                        egui::vec2(avail_w, ROW_H),
+                    );
+                    let span_rect = egui::Rect::from_min_max(
+                        origin + egui::vec2(0.0, *header_y),
+                        row_rect.max,
+                    );
+                    let target = if span_rect.height() > viewport.height() {
+                        row_rect
+                    } else {
+                        span_rect
+                    };
+                    ui.scroll_to_rect(target, Some(egui::Align::Min));
+                    ui.ctx().request_repaint();
+                }
+            }
+
+            if cached.total_h < content_h {
+                let empty_rect = egui::Rect::from_min_max(
+                    origin + egui::vec2(0.0, cached.total_h),
+                    origin + egui::vec2(avail_w, content_h),
+                );
+                let resp = ui.interact(
+                    empty_rect,
+                    ui.id().with("history_empty_space"),
+                    egui::Sense::click(),
+                );
+                if resp.clicked() {
+                    actions.push(HistoryAction::ClearSelection);
+                }
+            }
+        });
 
     ui.data_mut(|d| match &edit {
         Some(e) => d.insert_temp(rename_key, e.clone()),
@@ -323,7 +481,9 @@ fn render_row(
     }
 
     let frame_resp = frame.show(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.set_min_width(ui.available_width());
+        ui.set_height(ROW_H - 6.0);
+        ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
 
             let (glyph, base_color) = if entry.pinned {

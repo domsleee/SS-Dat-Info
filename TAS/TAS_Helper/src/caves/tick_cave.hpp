@@ -24,7 +24,7 @@ static LONG TickAdvanceTarget(uint32_t rva) {
 }
 
 static constexpr uint32_t TICK_CAVE_PATCH_FIRST = 0x25C83;
-static constexpr uint32_t TICK_CAVE_PATCH_END = 0x26002;
+static constexpr uint32_t TICK_CAVE_PATCH_END = 0x26005;
 
 template <typename Patch>
 static bool PatchTickCaveCode(uint8_t* exeBase, Patch patch) {
@@ -50,7 +50,7 @@ static constexpr float TICK_ADVANCE_DEFAULT = 0.01f;
 
 static float g_nativeTickAdvance = TICK_ADVANCE_DEFAULT;
 
-static constexpr int32_t TICK_CAVE_PER_FRAME_CAP = 64;
+static constexpr int32_t TICK_CAVE_PER_FRAME_CAP = 512;
 
 static constexpr int32_t NATIVE_GAME_CLAMP_AT_1X = 20;
 
@@ -62,11 +62,12 @@ inline uint32_t LiveGate(const TasSharedState* s) {
     return g_predictedGate ? g_predictedGate : s->gate_index;
 }
 
-static bool ResumedFromFreeze() {
+static bool ResumedFromFreeze(bool fast_forward) {
     static uint32_t s_lastRunMs = 0;
     uint32_t nowMs = GetTickCount();
+    const uint32_t threshold = fast_forward ? 1500u : 250u;
     bool resumed_from_freeze =
-        s_lastRunMs != 0 && (nowMs - s_lastRunMs) > 250;
+        s_lastRunMs != 0 && (nowMs - s_lastRunMs) > threshold;
     s_lastRunMs = nowMs;
     return resumed_from_freeze;
 }
@@ -141,7 +142,8 @@ static void TickCave_Callback(SafetyHookContext& ctx) {
 
         const int32_t CATCHUP_THRESHOLD = 50;
 
-        bool resumed_from_freeze = ResumedFromFreeze();
+        const bool fast_forward = s->mode == MODE_PLAY && s->playback_speed > 1.0f;
+        bool resumed_from_freeze = ResumedFromFreeze(fast_forward);
 
         bool splice_parked = IsSpliceParked(s);
 
@@ -185,10 +187,10 @@ bool InstallTickCave(GameAddresses& addr, TasSharedState* state) {
     }
 
     uint8_t* cmp_imm = exeBase + 0x25C83;
-    uint8_t* mov_imm = exeBase + 0x26001;
-    const bool clampOk = *cmp_imm == 0x14 && *mov_imm == 0x14;
+    uint32_t* mov_imm = (uint32_t*)(exeBase + 0x26001);
+    const bool clampOk = *cmp_imm == 0x14 && *mov_imm == 0x14u;
     if (!clampOk) {
-        Log(std::format("Tick cave: tick clamp bytes unexpected (cmp_imm=0x{:02X} mov_imm=0x{:02X}); not patching",
+        Log(std::format("Tick cave: tick clamp bytes unexpected (cmp_imm=0x{:02X} mov_imm=0x{:X}); not patching",
                         *cmp_imm, *mov_imm));
     }
 
@@ -199,8 +201,8 @@ bool InstallTickCave(GameAddresses& addr, TasSharedState* state) {
             }
             g_tickCaveRedirectApplied = true;
             if (clampOk) {
-                *cmp_imm = (uint8_t)TICK_CAVE_PER_FRAME_CAP;
-                *mov_imm = (uint8_t)TICK_CAVE_PER_FRAME_CAP;
+                *cmp_imm = 0xFF;
+                *mov_imm = (uint32_t)TICK_CAVE_PER_FRAME_CAP;
                 g_tickCaveClampApplied = true;
             }
         })) {
@@ -208,7 +210,7 @@ bool InstallTickCave(GameAddresses& addr, TasSharedState* state) {
     }
     Log(std::format("Tick cave: {} in-game tick-advance readers redirected to DLL float at {:p}{}",
                     (int)(sizeof(TICK_ADVANCE_OPERANDS) / sizeof(uint32_t)), (void*)&g_privateTickAdvance,
-                    clampOk ? std::format("; tick clamp 0x14 -> 0x{:02X}", TICK_CAVE_PER_FRAME_CAP) : ""));
+                    clampOk ? std::format("; tick clamp 20 -> {}", TICK_CAVE_PER_FRAME_CAP) : ""));
 
     g_tickCaveState = state;
 
@@ -242,7 +244,7 @@ inline void UninstallTickCave() {
         }
         if (g_tickCaveClampApplied) {
             exeBase[0x25C83] = 0x14;
-            exeBase[0x26001] = 0x14;
+            *(uint32_t*)(exeBase + 0x26001) = 0x14u;
             g_tickCaveClampApplied = false;
         }
     });
