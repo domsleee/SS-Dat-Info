@@ -223,29 +223,37 @@ impl TasApp {
         }
     }
 
-    pub(crate) fn update_recording_recovery_progress(
-        &mut self,
-        snapshot: &recording::RecordingSnapshot,
-    ) {
+    pub(crate) fn update_recording_recovery_progress(&mut self, recorded: u32) {
+        if self.session.checkpoint(recorded).is_none() {
+            return;
+        }
+        if !self
+            .history
+            .needs_recovery_checkpoint(recorded, &mut self.log_lines)
+        {
+            return;
+        }
+        let Some(snapshot) = self
+            .conn
+            .shared
+            .as_ref()
+            .map(|shared| recording::RecordingSnapshot::from_state(shared.state()))
+        else {
+            return;
+        };
         let level = self.conn.level_for_save().map(str::to_string);
         let live_stamps = self
             .conn
             .shared
             .as_ref()
             .map_or_else(Default::default, |s| {
-                let (character, stance) = tas_shared::rider_pair(s.state());
-                recording::IdentityStamps {
-                    rider_character: (character != tas_shared::TAS_CHARACTER_UNKNOWN)
-                        .then_some(character),
-                    rider_stance: (stance != u32::MAX).then_some(stance),
-                    ..recording::IdentityStamps::from_live(s.state())
-                }
+                recording::IdentityStamps::from_live(s.state())
             });
         if let Some(session_context) = self.session.checkpoint(snapshot.recorded_count) {
             let mut session_context = session_context.with_level(level.as_deref());
             session_context.stamps = live_stamps;
             self.history.persist_recovery_snapshot_if_needed(
-                snapshot,
+                &snapshot,
                 &session_context,
                 false,
                 &mut self.log_lines,

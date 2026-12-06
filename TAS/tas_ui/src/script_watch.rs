@@ -1,14 +1,18 @@
 use std::{
     path::PathBuf,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::panels::input_script::{parse_script, InputEvent};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 pub struct ScriptWatch {
     path: PathBuf,
     observed: String,
     changed_at: Option<Instant>,
+    last_poll_at: Option<Instant>,
+    last_stat: Option<(Option<SystemTime>, u64)>,
 }
 
 impl ScriptWatch {
@@ -28,16 +32,37 @@ impl ScriptWatch {
     }
 
     pub fn new(path: PathBuf, text: String) -> Self {
+        let last_stat = std::fs::metadata(&path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
         Self {
             path,
             observed: text,
             changed_at: None,
+            last_poll_at: None,
+            last_stat,
         }
     }
 
     pub fn poll(&mut self) -> Option<Result<Vec<InputEvent>, String>> {
+        let now = Instant::now();
+        if self.changed_at.is_none()
+            && self
+                .last_poll_at
+                .is_some_and(|t| now.saturating_duration_since(t) < POLL_INTERVAL)
+        {
+            return None;
+        }
+        self.last_poll_at = Some(now);
+        let meta = std::fs::metadata(&self.path).ok()?;
+        let stat = (meta.modified().ok(), meta.len());
+        if self.last_stat == Some(stat) {
+            self.changed_at?;
+            return self.observe(self.observed.clone(), now);
+        }
         let text = std::fs::read_to_string(&self.path).ok()?;
-        self.observe(text, Instant::now())
+        self.last_stat = Some(stat);
+        self.observe(text, now)
     }
 
     fn observe(&mut self, text: String, now: Instant) -> Option<Result<Vec<InputEvent>, String>> {
@@ -118,5 +143,21 @@ mod tests {
             .unwrap()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn poll_skips_unchanged_file_and_detects_edits_after_stability() {
+        let path = ScriptWatch::fresh_path();
+        std::fs::write(&path, "1-5 press left").unwrap();
+        let mut watch = ScriptWatch::new(path.clone(), "1-5 press left".into());
+        assert!(watch.poll().is_none());
+        std::fs::write(&path, "2-8 press right\n").unwrap();
+        watch.last_poll_at = None;
+        assert!(watch.poll().is_none());
+        watch.changed_at = Some(Instant::now() - Duration::from_secs(1));
+        let events = watch.poll().expect("debounced result").expect("valid");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].start, 2);
+        let _ = std::fs::remove_file(&path);
     }
 }

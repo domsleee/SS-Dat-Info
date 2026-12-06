@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod cycle;
 mod drift_scan;
@@ -8,7 +10,6 @@ mod history_store;
 mod host;
 mod level;
 mod panels;
-mod pico;
 mod probe;
 mod recording;
 mod relaunch;
@@ -392,7 +393,6 @@ mod tests {
         assert!(app.conn.connect_error.is_some());
         assert_eq!(app.transport.playback_speed, 1.0);
         assert_eq!(app.view.timeline, timeline::TimelineView::default());
-        assert!(!app.pico.connected);
     }
 
     #[test]

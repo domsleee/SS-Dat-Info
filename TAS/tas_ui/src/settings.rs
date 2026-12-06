@@ -4,7 +4,6 @@ use std::path::PathBuf;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub show_pico_panel: bool,
     pub show_history: bool,
     pub show_config: bool,
     pub show_log: bool,
@@ -18,7 +17,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            show_pico_panel: false,
             show_history: false,
             show_config: false,
             show_log: false,

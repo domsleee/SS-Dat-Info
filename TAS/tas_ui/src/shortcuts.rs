@@ -81,15 +81,15 @@ impl TasApp {
                 }
             }
         }
-        actions.push(transport::Action::RestartThen(command));
         actions.push(transport::Action::Log(source.to_string()));
+        actions.push(transport::Action::RestartThen(command));
         actions
     }
 
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) -> Vec<transport::Action> {
         let mut actions = Vec::new();
 
-        let any_text_focus = ctx.memory(|m| m.focused().is_some());
+        let wants_keyboard = ctx.wants_keyboard_input();
 
         let (zoom_in, zoom_out, save, open) = ctx.input(|input| {
             let ctrl = input.modifiers.ctrl || input.modifiers.mac_cmd;
@@ -97,16 +97,17 @@ impl TasApp {
             let open = ctrl && input.key_pressed(egui::Key::O);
 
             if input.key_pressed(egui::Key::F5) {
-                if self.pico.connected {
-                    win32::focus_game();
-                    match self.pico.send_f5() {
-                        Ok(()) => {
-                            actions.push(transport::Action::Log("Shortcut: F5 restart".into()))
-                        }
-                        Err(e) => actions.push(transport::Action::Log(format!("F5 error: {}", e))),
-                    }
+                if self.conn.shared.is_none() {
+                    actions.push(transport::Action::Log(
+                        "Shortcut: F5 ignored: not connected to the game".into(),
+                    ));
+                } else if !self.arming_allowed() {
+                    actions.push(transport::Action::Log(
+                        "Shortcut: F5 ignored: enter a level first".into(),
+                    ));
                 } else {
-                    actions.push(transport::Action::Log("F5: Pico not connected".into()));
+                    actions.push(transport::Action::Log("Shortcut: F5 restart".into()));
+                    actions.push(transport::Action::Send(TasCommand::Restart));
                 }
             }
 
@@ -127,7 +128,7 @@ impl TasApp {
                 actions.extend(self.shortcut_arm("Shortcut: F12 CONT", TasCommand::ArmContinue));
             }
 
-            if any_text_focus {
+            if wants_keyboard {
                 return (false, false, save, open);
             }
 
@@ -151,6 +152,7 @@ impl TasApp {
                 if let egui::Event::Key {
                     key,
                     pressed: true,
+                    repeat: false,
                     modifiers,
                     ..
                 } = ev
@@ -191,18 +193,25 @@ impl TasApp {
             }
 
             (
-                input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals),
-                input.key_pressed(egui::Key::Minus),
+                !ctrl
+                    && (input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals)),
+                !ctrl && input.key_pressed(egui::Key::Minus),
                 save,
                 open,
             )
         });
 
+        let total = self
+            .conn
+            .shared
+            .as_ref()
+            .map(|s| s.recorded_count_volatile())
+            .filter(|&n| n > 0);
         if zoom_in {
-            self.view.timeline.zoom_center(0.8);
+            self.view.timeline.zoom_center(0.8, total);
         }
         if zoom_out {
-            self.view.timeline.zoom_center(1.25);
+            self.view.timeline.zoom_center(1.25, total);
         }
         if save {
             self.save_recording_flow();

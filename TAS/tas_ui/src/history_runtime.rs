@@ -46,6 +46,7 @@ pub(crate) fn checkpoint_clear_decision(
 
 pub(crate) struct HistoryRuntime {
     pub(crate) list: RecordingHistory,
+    pub(crate) dir: Option<std::path::PathBuf>,
     pub(crate) writer: Option<history_store::HistoryWriter>,
     last_persisted_revision: u64,
     last_queued_revision: u64,
@@ -59,6 +60,7 @@ impl HistoryRuntime {
     pub(crate) fn new(cap: usize) -> Self {
         Self {
             list: RecordingHistory::new(cap),
+            dir: None,
             writer: None,
             last_persisted_revision: 0,
             last_queued_revision: 0,
@@ -84,6 +86,7 @@ impl HistoryRuntime {
                     notices.push(format!("History: {}", warning));
                 }
                 notices.push(format!("History store: {}", dir.display()));
+                self.dir = Some(dir.to_path_buf());
                 Some(writer)
             }
             Err(e) => {
@@ -198,6 +201,22 @@ impl HistoryRuntime {
                 }
             }
         }
+    }
+
+    pub(crate) fn needs_recovery_checkpoint(
+        &mut self,
+        recorded_count: u32,
+        log: &mut UiLog,
+    ) -> bool {
+        for error in self.recovery_writer.take_errors() {
+            log.push(format!("Recovery persistence failed: {error}"));
+            if let Some(store) = self.recovery_store.as_mut() {
+                store.retry_failed_write();
+            }
+        }
+        self.recovery_store
+            .as_ref()
+            .is_some_and(|store| store.should_checkpoint(recorded_count, false))
     }
 
     pub(crate) fn persist_recovery_snapshot_if_needed(

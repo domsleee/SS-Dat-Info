@@ -5,7 +5,7 @@ use crate::drift_scan::DriftTracker;
 use crate::panels::timeline::TimelineView;
 use crate::panels::{config, history, input_script, log_panel, status, timeline, transport};
 use crate::ui_log::UiLog;
-use crate::{editor, history_store, pico, script_watch, TasApp};
+use crate::{editor, script_watch, TasApp};
 
 pub(crate) struct View {
     pub(crate) timeline: TimelineView,
@@ -13,6 +13,7 @@ pub(crate) struct View {
     pub(crate) continue_from_text: String,
     pub(crate) drift: DriftView,
     pub(crate) prev_global_keys: [bool; 4],
+    pub(crate) show_shortcuts: bool,
 }
 
 impl Default for View {
@@ -23,6 +24,7 @@ impl Default for View {
             continue_from_text: "0".to_string(),
             drift: DriftView::default(),
             prev_global_keys: [false; 4],
+            show_shortcuts: false,
         }
     }
 }
@@ -38,6 +40,8 @@ impl View {
 pub(crate) struct DriftView {
     pub(crate) tracker: DriftTracker,
     last_logged_level: u8,
+    post_play_banner: Option<(u32, status::DriftBannerInfo)>,
+    dismissed_arm: Option<u32>,
 }
 
 impl DriftView {
@@ -50,6 +54,16 @@ impl DriftView {
         let (count, reset) = self.tracker.scan_up_to(state, trajectory_limit);
         if reset {
             self.last_logged_level = 0;
+            if self
+                .post_play_banner
+                .as_ref()
+                .is_some_and(|(gen, _)| *gen != state.arm_generation)
+            {
+                self.post_play_banner = None;
+            }
+            if self.dismissed_arm != Some(state.arm_generation) {
+                self.dismissed_arm = None;
+            }
         }
 
         let max_drift = self.tracker.max_drift();
@@ -88,6 +102,53 @@ impl DriftView {
                 ));
             }
         }
+        if state.mode == TasMode::Play as u32
+            && state.continue_from_frame == 0
+            && self.tracker.banner_visible(state)
+        {
+            self.post_play_banner = Some((
+                state.arm_generation,
+                status::DriftBannerInfo {
+                    dx: self.tracker.max_dx,
+                    dz: self.tracker.max_dz,
+                    splice: 0,
+                    first_tick: self.tracker.first_drift_tick,
+                },
+            ));
+        }
+    }
+
+    pub(crate) fn banner_info(&self, state: &TasSharedState) -> Option<status::DriftBannerInfo> {
+        if self.dismissed_arm == Some(state.arm_generation) {
+            return None;
+        }
+        if self.tracker.banner_visible(state) {
+            let (dx, dz, splice) = self.tracker.verdict(state);
+            return Some(status::DriftBannerInfo {
+                dx,
+                dz,
+                splice,
+                first_tick: self.tracker.first_drift_tick,
+            });
+        }
+        if state.mode == TasMode::Off as u32 {
+            if let Some((gen, ref info)) = self.post_play_banner {
+                if gen == state.arm_generation {
+                    return Some(status::DriftBannerInfo {
+                        dx: info.dx,
+                        dz: info.dz,
+                        splice: info.splice,
+                        first_tick: info.first_tick,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn dismiss(&mut self, arm_generation: u32) {
+        self.dismissed_arm = Some(arm_generation);
+        self.post_play_banner = None;
     }
 }
 
@@ -171,11 +232,56 @@ impl TasApp {
                             .small()
                             .color(egui::Color32::from_gray(140)),
                     );
-                    ui.checkbox(&mut self.settings.show_pico_panel, "Pico HID");
                     ui.checkbox(&mut self.settings.show_config, "Debug Config");
+                });
+                ui.menu_button("Help", |ui| {
+                    if ui.button("Keyboard Shortcuts").clicked() {
+                        self.view.show_shortcuts = true;
+                        ui.close_menu();
+                    }
                 });
             });
         });
+        self.show_shortcuts_window(ctx);
+    }
+
+    fn show_shortcuts_window(&mut self, ctx: &egui::Context) {
+        if !self.view.show_shortcuts {
+            return;
+        }
+        let mut open = self.view.show_shortcuts;
+        egui::Window::new("Keyboard Shortcuts")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                egui::Grid::new("shortcuts_grid")
+                    .num_columns(2)
+                    .spacing([18.0, 4.0])
+                    .show(ui, |ui| {
+                        for (keys, desc) in [
+                            ("F9", "Record (also in-game)"),
+                            ("F10", "Play (also in-game)"),
+                            ("F11 / Space", "Stop (F11 also in-game)"),
+                            ("F12", "Continue from frame (also in-game)"),
+                            ("F5", "Restart current level"),
+                            ("Ctrl+S / Ctrl+O", "Save / Load recording"),
+                            ("Ctrl+Z", "Undo recording or edit"),
+                            ("Ctrl+Y / Ctrl+Shift+Z", "Redo recording or edit"),
+                            ("Ctrl+H / Ctrl+L", "Toggle History / Log panel"),
+                            ("F2", "Rename selected history entry"),
+                            ("+ / - / Scroll", "Zoom timeline"),
+                            ("Shift+Scroll / Middle-drag", "Pan timeline"),
+                            ("Delete / Backspace", "Delete selected input block"),
+                            ("Esc", "Deselect input block"),
+                        ] {
+                            ui.monospace(keys);
+                            ui.label(desc);
+                            ui.end_row();
+                        }
+                    });
+            });
+        self.view.show_shortcuts = open;
     }
 
     pub(crate) fn show_log_panel(&mut self, ctx: &egui::Context) {
@@ -191,11 +297,38 @@ impl TasApp {
             .lines()
             .iter()
             .rev()
-            .find(|line| !line.contains("] [DLL"))
+            .find(|line| !(line.contains("] [DLL]") || line.contains("] [DLL:DBG]")))
+            .cloned()
         {
+            let mut open_log = false;
             egui::TopBottomPanel::bottom("last_log_line").show(ctx, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(last).monospace().weak()).truncate());
+                let mut rt = egui::RichText::new(&last).monospace();
+                if last.contains("[DLL:ERR]")
+                    || last.contains("aborted:")
+                    || last.contains("refused:")
+                    || last.contains("failed")
+                    || last.contains("DRIFT")
+                {
+                    rt = rt.color(egui::Color32::from_rgb(255, 110, 110));
+                } else if last.contains("[DLL:WARN]")
+                    || last.contains("WARNING:")
+                    || last.contains("ignored:")
+                {
+                    rt = rt.color(egui::Color32::from_rgb(235, 185, 80));
+                } else {
+                    rt = rt.weak();
+                }
+                let resp = ui
+                    .add(egui::Label::new(rt).truncate().sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{last}\n\nClick to open Log (Ctrl+L)"));
+                if resp.clicked() {
+                    open_log = true;
+                }
             });
+            if open_log {
+                self.settings.show_log = true;
+            }
         }
     }
 
@@ -227,55 +360,43 @@ impl TasApp {
     }
 
     pub(crate) fn show_left_panel(&mut self, ctx: &egui::Context) {
-        let left_panel_visible = self.settings.show_config || self.settings.show_pico_panel;
-        if left_panel_visible {
+        if self.settings.show_config {
             egui::SidePanel::left("config_panel")
                 .resizable(true)
                 .default_width(200.0)
                 .show(ctx, |ui| {
                     if let Some(ref mut shared) = self.conn.shared {
-                        if self.settings.show_config {
-                            egui::CollapsingHeader::new("Debug Config")
-                                .default_open(false)
-                                .show(ui, |ui| {
-                                    config::show(ui, shared.state());
-                                });
-                            ui.separator();
-                        }
-                        if self.settings.show_pico_panel {
-                            pico::show_panel(ui, &mut self.pico, &mut self.log_lines);
-                        }
-                    }
-                    if self.settings.show_config {
-                        egui::CollapsingHeader::new("History")
+                        egui::CollapsingHeader::new("Debug Config")
                             .default_open(false)
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label("Undo cap:");
-                                    let mut cap = self.settings.history_cap as u32;
-                                    if ui
-                                        .add(
-                                            egui::DragValue::new(&mut cap)
-                                                .range(10..=2000)
-                                                .speed(2.0),
-                                        )
-                                        .on_hover_text(
-                                            "Max UNPINNED entries kept. Pinned + current \
-                                             entries are always kept, so the total can exceed this.",
-                                        )
-                                        .changed()
-                                    {
-                                        self.settings.history_cap = cap.max(1) as usize;
-                                        self.history.list.set_capacity(self.settings.history_cap);
-                                    }
-                                });
-                                ui.label(
-                                    egui::RichText::new("pinned + current always kept")
-                                        .size(10.0)
-                                        .weak(),
-                                );
+                                config::show(ui, shared.state());
                             });
+                        ui.separator();
                     }
+                    egui::CollapsingHeader::new("History")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Undo cap:");
+                                let mut cap = self.settings.history_cap as u32;
+                                if ui
+                                    .add(egui::DragValue::new(&mut cap).range(10..=2000).speed(2.0))
+                                    .on_hover_text(
+                                        "Max UNPINNED entries kept. Pinned + current \
+                                         entries are always kept, so the total can exceed this.",
+                                    )
+                                    .changed()
+                                {
+                                    self.settings.history_cap = cap.max(1) as usize;
+                                    self.history.list.set_capacity(self.settings.history_cap);
+                                }
+                            });
+                            ui.label(
+                                egui::RichText::new("pinned + current always kept")
+                                    .size(10.0)
+                                    .weak(),
+                            );
+                        });
                 });
         }
     }
@@ -285,22 +406,22 @@ impl TasApp {
         ctx: &egui::Context,
     ) -> Vec<history::HistoryAction> {
         let mut history_actions = Vec::new();
-        let history_dir = self
-            .history
-            .writer
-            .as_ref()
-            .map(|_| history_store::default_history_dir());
+        let history_dir = self.history.dir.clone();
         let mut open_history_dir = false;
         if self.settings.show_history {
             egui::SidePanel::right("history_panel")
                 .resizable(true)
                 .default_width(280.0)
                 .show(ctx, |ui| {
+                    let total = self.history.list.len();
+                    let visible = history::visible_count(&self.history.list);
+                    let heading = if visible < total && !self.history.list.level_is_resolving() {
+                        format!("History · {} / {}", visible, total)
+                    } else {
+                        format!("History · {}", total)
+                    };
                     ui.horizontal(|ui| {
-                        let title = ui.label(
-                            egui::RichText::new(format!("History · {}", self.history.list.len()))
-                                .strong(),
-                        );
+                        let title = ui.label(egui::RichText::new(heading).strong());
                         if let Some(dir) = history_dir.as_ref() {
                             title.on_hover_text(format!("Autosave: {}", dir.display()));
                         }
@@ -349,6 +470,22 @@ impl TasApp {
     pub(crate) fn show_central_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             let arming_allowed = self.arming_allowed();
+            let take_level = self
+                .take
+                .level(self.conn.shared.as_ref().map(|s| s.state()));
+            let timeline_level = take_level
+                .as_deref()
+                .or(self
+                    .history
+                    .list
+                    .current_index()
+                    .and_then(|i| self.history.list.entries().get(i))
+                    .and_then(|entry| entry.level.as_deref()))
+                .or(self.conn.last_resolved_level.as_deref());
+            let timer_anchor = self.conn.shared.as_ref().map_or(0, |s| {
+                timeline::game_timer_anchor(s.state(), timeline_level)
+            });
+            let cycle_running = self.transport.is_running();
             let cmds = if let Some(ref mut shared) = self.conn.shared {
                 let mode = shared.state().mode_enum();
                 let recorded = shared.state().recorded_count;
@@ -359,13 +496,14 @@ impl TasApp {
                     transport::TransportProps {
                         mode,
                         recorded,
+                        timer_anchor,
                         continue_from: &mut self.view.continue_from_frame,
                         continue_from_text: &mut self.view.continue_from_text,
                         playback_speed: &mut self.transport.playback_speed,
                         cont_catchup_speed: self.settings.cont_catchup_speed,
                         history: &self.history.list,
-                        state: shared.state(),
                         catchup_active: self.transport.resume_speed.is_some(),
+                        cycle_running,
                         resume_speed,
                         arming_allowed,
                     },
@@ -385,11 +523,13 @@ impl TasApp {
                 ui.separator();
 
                 let state = shared.state();
+                let cycle_status = self.transport.status_label();
                 status::status_card(
                     ui,
                     state,
                     &status::StatusProps {
                         in_game: arming_allowed,
+                        cycle_status,
                         finished_at_tick: self.session.finish.at_tick,
                         loaded_physics: self.take.identity.physics.as_deref(),
                         loaded_rider: self.take.identity.rider.as_deref(),
@@ -398,7 +538,10 @@ impl TasApp {
 
                 ui.separator();
 
-                status::drift_banner(ui, state, &self.view.drift.tracker);
+                let banner_info = self.view.drift.banner_info(state);
+                if status::drift_banner(ui, banner_info.as_ref()) {
+                    self.view.drift.dismiss(state.arm_generation);
+                }
 
                 let timeline_level = take_level
                     .as_deref()
@@ -487,5 +630,42 @@ impl TasApp {
             250
         };
         ctx.request_repaint_after(std::time::Duration::from_millis(refresh_ms));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_drift_banner_persists_after_play_ends_until_dismissed_or_rearmed() {
+        let mut drift = DriftView::default();
+        let mut log = UiLog::default();
+        let mut state = tas_shared::zeroed_boxed();
+        state.arm_generation = 3;
+        state.mode = TasMode::Play as u32;
+        state.recorded_count = 10;
+        state.playback_pos = 10;
+        state.play_coords[4][0] = 2.0;
+
+        drift.scan(&state, u32::MAX, &mut log);
+        let active = drift.banner_info(&state).expect("active play banner");
+        assert_eq!(active.first_tick, Some(4));
+
+        state.mode = TasMode::Off as u32;
+        drift.scan(&state, u32::MAX, &mut log);
+        let post = drift
+            .banner_info(&state)
+            .expect("persisted post-play banner");
+        assert_eq!(post.first_tick, Some(4));
+        assert_eq!(post.dx, 2.0);
+
+        drift.dismiss(state.arm_generation);
+        assert!(drift.banner_info(&state).is_none());
+
+        state.arm_generation = 4;
+        state.mode = TasMode::Play as u32;
+        drift.scan(&state, u32::MAX, &mut log);
+        assert!(drift.banner_info(&state).is_some());
     }
 }

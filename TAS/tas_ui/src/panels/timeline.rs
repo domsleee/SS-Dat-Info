@@ -48,8 +48,8 @@ pub fn game_timer_anchor(state: &TasSharedState, take_level: Option<&str>) -> u3
 
 fn mode_color(mode: TasMode) -> egui::Color32 {
     match mode {
-        TasMode::Rec => egui::Color32::from_rgb(120, 255, 120),
-        TasMode::Play => egui::Color32::from_rgb(255, 235, 120),
+        TasMode::Rec => egui::Color32::from_rgb(255, 80, 80),
+        TasMode::Play => egui::Color32::from_rgb(80, 200, 80),
         TasMode::Off => egui::Color32::from_rgb(150, 150, 150),
     }
 }
@@ -137,17 +137,25 @@ impl TimelineView {
         self.end = (self.start + new_span.round() as u32).min(total);
     }
 
-    pub fn zoom_center(&mut self, factor: f32) {
+    pub fn zoom_center(&mut self, factor: f32, total: Option<u32>) {
         let span = self.span() as f32;
         if span <= 0.0 {
             return;
         }
         self.chosen = true;
         let center = self.start as f32 + span / 2.0;
-        let new_span = (span * factor).max(MIN_WINDOW as f32);
-        let s = (center - new_span / 2.0).max(0.0);
-        self.start = s.round() as u32;
-        self.end = self.start + new_span.round() as u32;
+        if let Some(total) = total.filter(|&t| t > 0) {
+            let min_win = MIN_WINDOW.min(total) as f32;
+            let new_span = (span * factor).clamp(min_win, total as f32);
+            let s = (center - new_span / 2.0).clamp(0.0, (total as f32 - new_span).max(0.0));
+            self.start = s.round() as u32;
+            self.end = (self.start + new_span.round() as u32).min(total);
+        } else {
+            let new_span = (span * factor).max(MIN_WINDOW as f32);
+            let s = (center - new_span / 2.0).max(0.0);
+            self.start = s.round() as u32;
+            self.end = self.start + new_span.round() as u32;
+        }
     }
 
     fn pan(&mut self, delta: i64, total: u32) {
@@ -290,7 +298,7 @@ pub fn show(
             format_game_time(total, timer_anchor),
             zoom
         ));
-        ui.weak("·  scroll to zoom · drag the bar below to pan");
+        ui.weak("·  scroll zoom · Shift+scroll or middle-drag pan");
     });
 
     let avail = ui.available_size();
@@ -301,7 +309,7 @@ pub fn show(
     let total_height = header_height + row_height * num_rows as f32 + axis_height + 6.0;
     let left_margin = 8.0;
     let right_padding = 20.0;
-    let width = (avail.x.min(900.0) - right_padding - left_margin).max(120.0);
+    let width = (avail.x - right_padding - left_margin).max(120.0);
 
     let (response, painter) = ui.allocate_painter(
         egui::vec2(width, total_height),
@@ -319,13 +327,32 @@ pub fn show(
 
     if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
         if rect.contains(p) && edit.drag.is_none() {
-            let scroll_y = ui.input(|i| i.raw_scroll_delta.y);
-            if scroll_y.abs() > 0.0 {
+            let (scroll, shift) = ui.input(|i| (i.raw_scroll_delta, i.modifiers.shift));
+            let pan_px = if scroll.x.abs() > 0.0 {
+                scroll.x
+            } else if shift && scroll.y.abs() > 0.0 {
+                scroll.y
+            } else {
+                0.0
+            };
+            if pan_px.abs() > 0.0 {
+                let dt = (-pan_px / bar_width * view.span().max(1) as f32).round() as i64;
+                if dt != 0 {
+                    view.pan(dt, total);
+                }
+            } else if scroll.y.abs() > 0.0 {
                 let frac = ((p.x - bar_left) / bar_width).clamp(0.0, 1.0);
                 let cursor_tick = view.start as f32 + frac * view.span().max(1) as f32;
-                let factor = if scroll_y > 0.0 { 0.85 } else { 1.18 };
+                let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
                 view.zoom_at(cursor_tick, factor, total);
             }
+        }
+    }
+    if response.dragged_by(egui::PointerButton::Middle) && edit.drag.is_none() {
+        let dx = response.drag_delta().x;
+        let dt = (-dx / bar_width * view.span().max(1) as f32).round() as i64;
+        if dt != 0 {
+            view.pan(dt, total);
         }
     }
 
@@ -684,6 +711,22 @@ fn edit_controls(
         }
     });
 
+    if !ui.ctx().wants_keyboard_input() {
+        let (key_delete, key_escape) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if key_delete {
+            delete = true;
+        } else if key_escape {
+            edit.field = None;
+            edit.selected = None;
+            return;
+        }
+    }
+
     if delete {
         edit.field = None;
         let label = format!("Deleted {} {}-{}t", ALL[row].1, sel.start, sel.end);
@@ -751,13 +794,23 @@ fn brush(
 
     let inner_left = brush_rect.left() + 3.0;
     let inner_w = brush_rect.width() - 6.0;
+    let inner_right = inner_left + inner_w;
     let ppt = inner_w / total as f32;
     let wx0 = inner_left + view.start as f32 * ppt;
     let wx1 = inner_left + view.end as f32 * ppt;
+    let min_thumb = 18.0_f32.min(inner_w);
+    let (vx0, vx1) = if wx1 - wx0 < min_thumb {
+        let mid = 0.5 * (wx0 + wx1);
+        let half = 0.5 * min_thumb;
+        let lo = (mid - half).clamp(inner_left, (inner_right - min_thumb).max(inner_left));
+        (lo, (lo + min_thumb).min(inner_right))
+    } else {
+        (wx0, wx1)
+    };
     let top = brush_rect.top() + 1.0;
     let bot = brush_rect.bottom() - 1.0;
 
-    let win_rect = egui::Rect::from_min_max(egui::pos2(wx0, top), egui::pos2(wx1, bot));
+    let win_rect = egui::Rect::from_min_max(egui::pos2(vx0, top), egui::pos2(vx1, bot));
     painter.rect(
         win_rect,
         2.0,
@@ -765,17 +818,14 @@ fn brush(
         egui::Stroke::new(1.0_f32, ACCENT),
     );
 
-    let hw = 8.0;
-    let lh = egui::Rect::from_min_max(egui::pos2(wx0 - 1.0, top), egui::pos2(wx0 + hw, bot));
-    let rh = egui::Rect::from_min_max(egui::pos2(wx1 - hw, top), egui::pos2(wx1 + 1.0, bot));
+    let hw = 8.0_f32.min(((vx1 - vx0) / 3.0).max(2.0));
+    let lh = egui::Rect::from_min_max(egui::pos2(vx0 - 1.0, top), egui::pos2(vx0 + hw, bot));
+    let rh = egui::Rect::from_min_max(egui::pos2(vx1 - hw, top), egui::pos2(vx1 + 1.0, bot));
     painter.rect_filled(lh, 2.0, ACCENT);
     painter.rect_filled(rh, 2.0, ACCENT);
 
     let id = ui.id().with("timeline_brush");
-    let body = egui::Rect::from_min_max(
-        egui::pos2((wx0 + hw).min(wx1), top),
-        egui::pos2((wx1 - hw).max(wx0), bot),
-    );
+    let body = egui::Rect::from_min_max(egui::pos2(vx0 + hw, top), egui::pos2(vx1 - hw, bot));
     let body_resp = ui
         .interact(body, id.with("body"), egui::Sense::drag())
         .on_hover_cursor(egui::CursorIcon::Grab);
@@ -1258,11 +1308,14 @@ mod tests {
     #[test]
     fn view_zoom_center_shrinks_and_grows() {
         let mut v = TimelineView::chosen(100, 1100);
-        v.zoom_center(0.8);
+        v.zoom_center(0.8, None);
         assert!(v.span() < 1000);
         let mut v2 = TimelineView::chosen(100, 1100);
-        v2.zoom_center(1.25);
+        v2.zoom_center(1.25, None);
         assert!(v2.span() > 1000);
+        let mut v3 = TimelineView::chosen(100, 900);
+        v3.zoom_center(2.0, Some(1000));
+        assert_eq!(v3, TimelineView::chosen(0, 1000));
     }
 
     #[test]
@@ -1287,5 +1340,59 @@ mod tests {
             state.playback_pos = playback;
             assert_eq!(active_timeline_tick(&state), want, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn delete_and_escape_keys_act_on_selected_block() {
+        let ctx = egui::Context::default();
+        let block = InputEvent {
+            bit: 0x01,
+            start: 10,
+            end: 30,
+        };
+        let key_ev = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        let mut edit = TimelineEdit {
+            selected: Some(block),
+            work: vec![block],
+            ..Default::default()
+        };
+        let mut outcome = TimelineOutcome::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key_ev(egui::Key::Escape)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    edit_controls(ui, &mut edit, 100, 0, &mut outcome);
+                });
+            },
+        );
+        assert_eq!(edit.selected, None);
+        assert!(outcome.events.is_none());
+
+        edit.selected = Some(block);
+        let mut outcome = TimelineOutcome::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key_ev(egui::Key::Delete)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    edit_controls(ui, &mut edit, 100, 0, &mut outcome);
+                });
+            },
+        );
+        assert_eq!(edit.selected, None);
+        assert_eq!(outcome.events, Some(vec![]));
+        assert!(outcome.commit_undo);
     }
 }

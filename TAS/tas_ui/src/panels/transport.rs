@@ -1,7 +1,8 @@
 use eframe::egui;
-use tas_shared::{TasCommand, TasMode, TasSharedState};
+use tas_shared::{TasCommand, TasMode};
 
-use crate::recording::{format_recording_duration, RecordingHistory};
+use crate::panels::timeline::format_game_time;
+use crate::recording::RecordingHistory;
 
 pub enum Action {
     Send(TasCommand),
@@ -16,13 +17,14 @@ pub enum Action {
 pub struct TransportProps<'a> {
     pub mode: TasMode,
     pub recorded: u32,
+    pub timer_anchor: u32,
     pub continue_from: &'a mut u32,
     pub continue_from_text: &'a mut String,
     pub playback_speed: &'a mut f32,
     pub cont_catchup_speed: f32,
     pub history: &'a RecordingHistory,
-    pub state: &'a TasSharedState,
     pub catchup_active: bool,
+    pub cycle_running: bool,
     pub resume_speed: f32,
     pub arming_allowed: bool,
 }
@@ -77,13 +79,14 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
     let TransportProps {
         mode,
         recorded,
+        timer_anchor,
         continue_from,
         continue_from_text,
         playback_speed,
         cont_catchup_speed,
         history,
-        state,
         catchup_active,
+        cycle_running,
         resume_speed,
         arming_allowed,
     } = props;
@@ -94,30 +97,26 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
         let is_rec = mode == TasMode::Rec;
         let is_play = mode == TasMode::Play;
 
-        let rec_text = lit("\u{23FA} REC", is_rec, egui::Color32::from_rgb(255, 60, 60));
+        let rec_refusal = arm_refusal(TasCommand::ArmRec, mode, recorded, arming_allowed);
+        let rec_text = lit("\u{23FA} REC", is_rec, egui::Color32::from_rgb(255, 80, 80));
         let rec = ui
-            .add_enabled(
-                arm_refusal(TasCommand::ArmRec, mode, recorded, arming_allowed).is_none(),
-                egui::Button::new(rec_text),
-            )
-            .on_disabled_hover_text("Enter a level first - can't record from a menu")
+            .add_enabled(rec_refusal.is_none(), egui::Button::new(rec_text))
+            .on_disabled_hover_text(rec_refusal.unwrap_or("Unavailable"))
             .on_hover_text("Record (F9)");
         crate::probe::tag(&rec, "transport.rec");
         if rec.clicked() {
             actions.push(Action::RestartThen(TasCommand::ArmRec));
         }
 
+        let play_refusal = arm_refusal(TasCommand::ArmPlay, mode, recorded, arming_allowed);
         let play_text = lit(
             "\u{25B6} PLAY",
             is_play && !catchup_active,
-            egui::Color32::from_rgb(60, 200, 60),
+            egui::Color32::from_rgb(80, 200, 80),
         );
         let play = ui
-            .add_enabled(
-                arm_refusal(TasCommand::ArmPlay, mode, recorded, arming_allowed).is_none(),
-                egui::Button::new(play_text),
-            )
-            .on_disabled_hover_text("Enter a level first - can't replay from a menu")
+            .add_enabled(play_refusal.is_none(), egui::Button::new(play_text))
+            .on_disabled_hover_text(play_refusal.unwrap_or("Unavailable"))
             .on_hover_text("Play (F10)");
         crate::probe::tag(&play, "transport.play");
         if play.clicked() {
@@ -125,7 +124,7 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
         }
 
         let stop = ui
-            .add_enabled(!is_off, egui::Button::new("\u{23F9} STOP"))
+            .add_enabled(!is_off || cycle_running, egui::Button::new("\u{23F9} STOP"))
             .on_hover_text("Stop (F11 / Space)");
         crate::probe::tag(&stop, "transport.stop");
         if stop.clicked() {
@@ -134,17 +133,15 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
 
         ui.separator();
 
+        let cont_refusal = arm_refusal(TasCommand::ArmContinue, mode, recorded, arming_allowed);
         let cont_text = lit(
             "\u{23ED} CONT",
             catchup_active,
-            egui::Color32::from_rgb(60, 200, 60),
+            egui::Color32::from_rgb(80, 200, 80),
         );
         let cont = ui
-            .add_enabled(
-                arm_refusal(TasCommand::ArmContinue, mode, recorded, arming_allowed).is_none(),
-                egui::Button::new(cont_text),
-            )
-            .on_disabled_hover_text("Enter a level first - can't continue from a menu")
+            .add_enabled(cont_refusal.is_none(), egui::Button::new(cont_text))
+            .on_disabled_hover_text(cont_refusal.unwrap_or("Unavailable"))
             .on_hover_text(format!(
                 "Continue from a specific frame · catch-up ×{}  (F12)",
                 cont_catchup_speed
@@ -166,12 +163,13 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
 
         if recorded > 0 {
             ui.label("from:");
-            let timer_anchor = crate::panels::timeline::game_timer_anchor(state, None);
             ui.vertical(|ui| {
-                let response = ui.add_sized(
-                    [72.0, 22.0],
-                    egui::TextEdit::singleline(continue_from_text).hint_text("frame"),
-                );
+                let text_valid = parse_continue_frame(continue_from_text, recorded).is_some();
+                let mut edit = egui::TextEdit::singleline(continue_from_text).hint_text("frame");
+                if !text_valid {
+                    edit = edit.text_color(egui::Color32::from_rgb(255, 110, 110));
+                }
+                let response = ui.add_sized([72.0, 22.0], edit);
                 crate::probe::tag(&response, "transport.from");
                 if response.changed() {
                     if let Some(parsed) = parse_continue_frame(continue_from_text, recorded) {
@@ -182,15 +180,21 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
                     let _ = resolve_continue_frame(continue_from_text, continue_from, recorded);
                 }
                 let past_end = *continue_from > recorded;
-                let sub_text = if past_end {
-                    format!("past end · {}", recorded)
+                let (sub_text, color) = if !text_valid {
+                    (
+                        "invalid frame".to_string(),
+                        egui::Color32::from_rgb(255, 100, 100),
+                    )
+                } else if past_end {
+                    (
+                        format!("past end · {}", recorded),
+                        egui::Color32::from_rgb(217, 123, 92),
+                    )
                 } else {
-                    format_recording_duration((*continue_from).saturating_sub(timer_anchor))
-                };
-                let color = if past_end {
-                    egui::Color32::from_rgb(217, 123, 92)
-                } else {
-                    egui::Color32::from_gray(140)
+                    (
+                        format_game_time(*continue_from, timer_anchor),
+                        egui::Color32::from_gray(140),
+                    )
                 };
                 ui.label(
                     egui::RichText::new(sub_text)
@@ -235,7 +239,7 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
             } else {
                 btn
             };
-            if ui.add_enabled(!is_off, btn).clicked() {
+            if ui.add(btn).clicked() {
                 if catchup_active {
                     actions.push(Action::SetResumeSpeed(spd));
                 } else {

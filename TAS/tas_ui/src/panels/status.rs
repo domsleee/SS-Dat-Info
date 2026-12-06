@@ -1,16 +1,23 @@
 use eframe::egui;
 use tas_shared::{TasMode, TasSharedState};
 
-use crate::drift_scan::DriftTracker;
 use crate::panels::timeline::format_game_time;
 
 const STATUS_CARD_WIDTH: f32 = 560.0;
 
 pub struct StatusProps<'a> {
     pub in_game: bool,
+    pub cycle_status: Option<&'a str>,
     pub finished_at_tick: Option<u32>,
     pub loaded_physics: Option<&'a str>,
     pub loaded_rider: Option<&'a str>,
+}
+
+pub struct DriftBannerInfo {
+    pub dx: f32,
+    pub dz: f32,
+    pub splice: usize,
+    pub first_tick: Option<usize>,
 }
 
 fn level_name_from_id(id: u32) -> Option<&'static str> {
@@ -91,6 +98,13 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
                 mode_color,
                 egui::RichText::new(headline).strong().size(16.0),
             );
+            if let Some(phase) = props.cycle_status {
+                ui.label(
+                    egui::RichText::new(phase)
+                        .color(egui::Color32::from_rgb(200, 175, 90))
+                        .size(12.0),
+                );
+            }
             if let Some(t) = props.finished_at_tick {
                 ui.label(egui::RichText::new("\u{1F3C1}").size(16.0))
                     .on_hover_text(format!(
@@ -111,13 +125,20 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
                     egui::Color32::from_gray(170)
                 };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(t).color(clock_color).size(12.0))
-                        .on_hover_text(format!(
-                            "Race time from the game's own clock, as the HUD shows it{}",
-                            race_clock
-                                .and_then(|c| tas_shared::race_clock::ticks(c.seconds, 70_000))
-                                .map_or(String::new(), |ticks| format!(" ({ticks} race ticks)"))
+                    ui.label(
+                        egui::RichText::new(t)
+                            .monospace()
+                            .color(clock_color)
+                            .size(12.0),
+                    )
+                    .on_hover_ui(|ui| {
+                        let suffix = race_clock
+                            .and_then(|c| tas_shared::race_clock::ticks(c.seconds, 70_000))
+                            .map_or(String::new(), |ticks| format!(" ({ticks} race ticks)"));
+                        ui.label(format!(
+                            "Race time from the game's own clock, as the HUD shows it{suffix}"
                         ));
+                    });
                 });
             }
         });
@@ -131,6 +152,13 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
                         .size(12.0),
                 )
                 .on_hover_text("Current level");
+            } else {
+                ui.label(
+                    egui::RichText::new("\u{23F8} Paused / In Menu")
+                        .color(egui::Color32::from_rgb(190, 155, 90))
+                        .size(12.0),
+                )
+                .on_hover_text("Enter or unpause a level to enable REC, PLAY, and CONT");
             }
             if let Some(live) = live_physics.as_deref() {
                 stamp_row(
@@ -157,50 +185,71 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
         });
 
         ui.separator();
-        ui.label(format!(
-            "Pos: ({:.1}, {:.1}, {:.1})    Speed: {:.1} km/h",
-            state.player_x, state.player_y, state.player_z, speed_kmh
-        ));
-        ui.label(format!(
-            "Vel: ({:.2}, {:.2}, {:.2})",
-            state.velocity_x, state.velocity_y, state.velocity_z
-        ));
+        ui.label(
+            egui::RichText::new(format!(
+                "Pos: ({:.1}, {:.1}, {:.1})    Speed: {:.1} km/h",
+                state.player_x, state.player_y, state.player_z, speed_kmh
+            ))
+            .monospace(),
+        );
+        ui.label(
+            egui::RichText::new(format!(
+                "Vel: ({:.2}, {:.2}, {:.2})",
+                state.velocity_x, state.velocity_y, state.velocity_z
+            ))
+            .monospace(),
+        );
     });
 }
 
-pub fn drift_banner(ui: &mut egui::Ui, state: &TasSharedState, tracker: &DriftTracker) {
-    if !tracker.banner_visible(state) {
-        return;
-    }
-    let (dx, dz, splice) = tracker.verdict(state);
-    let title = if splice != 0 {
-        "CONT SPLICE MISMATCH"
-    } else if dx.max(dz) >= 1.0 {
-        "DRIFT DETECTED: TAS INVALID"
-    } else {
-        "DRIFT WARNING"
+pub fn drift_banner(ui: &mut egui::Ui, info: Option<&DriftBannerInfo>) -> bool {
+    let Some(info) = info else {
+        return false;
     };
-    let (bg, text, msg) = if dx.max(dz) >= 1.0 {
+    let max = info.dx.max(info.dz);
+    let title = if info.splice != 0 {
+        format!("CONT SPLICE MISMATCH @{}t", info.splice)
+    } else if max >= 1.0 {
+        match info.first_tick {
+            Some(t) => format!("DRIFT DETECTED @{}t: TAS INVALID", t),
+            None => "DRIFT DETECTED: TAS INVALID".to_string(),
+        }
+    } else {
+        match info.first_tick {
+            Some(t) => format!("DRIFT WARNING @{}t", t),
+            None => "DRIFT WARNING".to_string(),
+        }
+    };
+    let (bg, text, msg) = if max >= 1.0 {
         (
             egui::Color32::from_rgb(180, 30, 30),
             egui::Color32::WHITE,
-            format!("{}  (X={:.6}  Z={:.6})", title, dx, dz),
+            format!("{}  (X={:.6}  Z={:.6})", title, info.dx, info.dz),
         )
     } else {
         (
             egui::Color32::from_rgb(180, 140, 20),
             egui::Color32::BLACK,
-            format!("{}  (X={:.9}  Z={:.9})", title, dx, dz),
+            format!("{}  (X={:.9}  Z={:.9})", title, info.dx, info.dz),
         )
     };
+    let mut dismissed = false;
     egui::Frame::none()
         .fill(bg)
         .inner_margin(egui::Margin::symmetric(8.0, 6.0))
         .rounding(4.0)
         .show(ui, |ui: &mut egui::Ui| {
-            ui.label(egui::RichText::new(msg).color(text).strong().size(16.0));
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(msg).color(text).strong().size(15.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Dismiss").clicked() {
+                        dismissed = true;
+                    }
+                });
+            });
         });
     ui.separator();
+    dismissed
 }
 
 pub fn timeline_header(

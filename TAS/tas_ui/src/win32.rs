@@ -11,6 +11,7 @@ const TH32CS_SNAPPROCESS: DWORD = 0x0000_0002;
 const MAX_PATH: usize = 260;
 const INVALID_HANDLE_VALUE: HANDLE = -1isize as *mut c_void;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: DWORD = 20;
+const SW_RESTORE: i32 = 9;
 
 pub const VK_F9: i32 = 0x78;
 pub const VK_F10: i32 = 0x79;
@@ -37,6 +38,8 @@ extern "system" {
     fn Process32NextW(snap: HANDLE, entry: *mut ProcessEntry32W) -> BOOL;
     fn CloseHandle(h: HANDLE) -> BOOL;
     fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
+    fn IsIconic(hwnd: HWND) -> BOOL;
+    fn ShowWindow(hwnd: HWND, cmd_show: i32) -> BOOL;
     fn SetForegroundWindow(hwnd: HWND) -> BOOL;
     fn GetForegroundWindow() -> HWND;
     fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut DWORD) -> DWORD;
@@ -50,6 +53,23 @@ fn wide(s: &str) -> Vec<u16> {
 
 pub fn find_supreme_pid() -> Option<u32> {
     find_process_pid(&["Supreme.exe", "Supreme_v1.035.exe"])
+}
+
+fn utf16_eq_ignore_ascii_case(a: &[u16], b: &[u16]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(&x, &y)| {
+            let lx = if (b'A' as u16..=b'Z' as u16).contains(&x) {
+                x + 32
+            } else {
+                x
+            };
+            let ly = if (b'A' as u16..=b'Z' as u16).contains(&y) {
+                y + 32
+            } else {
+                y
+            };
+            lx == ly
+        })
 }
 
 fn find_process_pid(names: &[&str]) -> Option<u32> {
@@ -72,7 +92,10 @@ fn find_process_pid(names: &[&str]) -> Option<u32> {
                 .position(|&c| c == 0)
                 .unwrap_or(MAX_PATH);
             let name = &entry.sz_exe_file[..len];
-            if targets.iter().any(|t| name == t.as_slice()) {
+            if targets
+                .iter()
+                .any(|t| utf16_eq_ignore_ascii_case(name, t.as_slice()))
+            {
                 CloseHandle(snap);
                 return Some(entry.th32_process_id);
             }
@@ -100,18 +123,16 @@ pub fn focus_window_titled(title: &str) {
     unsafe {
         let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
         if !hwnd.is_null() {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
             SetForegroundWindow(hwnd);
         }
     }
 }
 
-pub fn focus_game() {
-    focus_window_titled("Supreme Snowboarding Copyright (C) 1999 by Housemarque, Inc.");
-    std::thread::sleep(std::time::Duration::from_millis(100));
-}
-
 pub fn key_is_down(vk: i32) -> bool {
-    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8001) != 0 }
 }
 
 pub fn foreground_window_pid() -> Option<u32> {

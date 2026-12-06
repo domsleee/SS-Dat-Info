@@ -116,24 +116,32 @@ impl RecoveryStore {
         self.last_write_at = None;
     }
 
+    pub fn should_checkpoint(&self, recorded_count: u32, force: bool) -> bool {
+        if recorded_count == 0 {
+            return false;
+        }
+        if force {
+            return true;
+        }
+        if recorded_count <= self.last_recorded_count {
+            return false;
+        }
+        if let Some(last_write_at) = self.last_write_at {
+            if last_write_at.elapsed() < self.effective_debounce(recorded_count) {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn take_write_job(
         &mut self,
         snapshot: &RecordingSnapshot,
         session: &RecoverySessionContext,
         force: bool,
     ) -> Option<RecoveryWriteJob> {
-        if snapshot.recorded_count == 0 {
+        if !self.should_checkpoint(snapshot.recorded_count, force) {
             return None;
-        }
-        if !force {
-            if snapshot.recorded_count <= self.last_recorded_count {
-                return None;
-            }
-            if let Some(last_write_at) = self.last_write_at {
-                if last_write_at.elapsed() < self.effective_debounce(snapshot.recorded_count) {
-                    return None;
-                }
-            }
         }
         self.last_recorded_count = snapshot.recorded_count;
         self.last_write_at = Some(Instant::now());

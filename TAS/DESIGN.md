@@ -617,10 +617,12 @@ The UI's responsibilities:
   running session first. The timeline opens on a 60 s window until the user
   zooms, pans or fits. A click on open lane space sets the CONT frame; a
   click or drag on an input span never does.
-- **Finish line**: start and finish trigger planes come from level data
-  (`start_line.rs`) for the nine main tracks and Practice. While recording on a known track, the UI sends STOP once the run
-  crosses the finish, since the run-out is never wanted. The STOP lands a few
-  ticks after the crossing.
+- **Finish line**: `finish_cave.hpp` hooks the game's own `Finish_Point`
+  handler and publishes the exact finish tick, validity, and HUD time;
+  `start_line.rs` supplies the start-line trigger planes and spawn-position
+  track classification for the nine main tracks and Practice. While recording,
+  the UI sends STOP once the run crosses the finish, since the run-out is never
+  wanted. The STOP lands a few ticks after the crossing.
 - **Drift banner** (`drift_scan.rs`): compares replay and recording X/Z
   positions as they arrive and shows where a replay drifted. It's a
   diagnostic, separate from the watcher.

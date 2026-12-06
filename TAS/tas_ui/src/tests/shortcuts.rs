@@ -88,10 +88,16 @@ fn shortcut_f12_arms_continue() {
 }
 
 #[test]
-fn shortcut_f5_without_pico_logs_not_connected() {
-    let mut app = test_app();
-    let actions = press_key(&mut app, Key::F5, Modifiers::NONE);
+fn shortcut_f5_sends_restart_in_level_and_logs_refusal_otherwise() {
+    let mut disconnected = test_app();
+    let actions = press_key(&mut disconnected, Key::F5, Modifiers::NONE);
+    assert!(!action_has_command(&actions, TasCommand::Restart));
     assert!(action_has_log(&actions, "not connected"));
+
+    let mut in_level = idle_in_level_app(100);
+    let actions = press_key(&mut in_level, Key::F5, Modifiers::NONE);
+    assert!(action_has_command(&actions, TasCommand::Restart));
+    assert!(action_has_log(&actions, "F5 restart"));
 }
 
 #[test]
@@ -221,8 +227,8 @@ fn shortcuts_follow_the_button_rule() {
         actions.as_slice(),
         [
             transport::Action::SetContinueFrame(100),
-            transport::Action::RestartThen(TasCommand::ArmContinue),
-            transport::Action::Log(_)
+            transport::Action::Log(_),
+            transport::Action::RestartThen(TasCommand::ArmContinue)
         ]
     ));
     assert_eq!(

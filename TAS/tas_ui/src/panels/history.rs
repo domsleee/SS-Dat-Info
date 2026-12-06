@@ -11,6 +11,21 @@ pub enum HistoryAction {
     Rename(u64, String),
 }
 
+pub fn visible_count(history: &RecordingHistory) -> usize {
+    if history.level_is_resolving() {
+        return 0;
+    }
+    let level_filter = history.live_level();
+    history
+        .entries()
+        .iter()
+        .filter(|e| match (level_filter, e.level.as_deref()) {
+            (Some(want), Some(have)) => want == have,
+            _ => true,
+        })
+        .count()
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     history: &RecordingHistory,
@@ -94,6 +109,7 @@ pub fn show(
 
     let rename_key = egui::Id::new("history_rename_state");
     let mut edit: Option<(u64, String)> = ui.data_mut(|d| d.get_temp(rename_key));
+    let mut current_visible = false;
 
     egui::ScrollArea::vertical()
         .id_salt("history_runs")
@@ -115,6 +131,12 @@ pub fn show(
                     }
                 })
                 .collect();
+            if visible.is_empty() && !resolving {
+                ui.colored_label(
+                    egui::Color32::from_rgb(140, 140, 140),
+                    "No history for this track yet.",
+                );
+            }
             let newest = visible.iter().map(|(_, e)| e.entry_id).max();
             let seen_key = ui.id().with("newest_history_entry");
             let previous: Option<u64> = ui.data(|d| d.get_temp(seen_key));
@@ -140,6 +162,9 @@ pub fn show(
                     last_date = Some(entry_date);
                 }
                 let is_current = current == Some(idx);
+                if is_current {
+                    current_visible = true;
+                }
                 let row = render_row(
                     ui,
                     entry,
@@ -172,7 +197,11 @@ pub fn show(
             }
         });
 
-    if edit.is_none() && ui.input(|i| i.key_pressed(egui::Key::F2)) {
+    if edit.is_none()
+        && current_visible
+        && !ui.ctx().wants_keyboard_input()
+        && ui.input(|i| i.key_pressed(egui::Key::F2))
+    {
         if let Some(e) = current.and_then(|i| history.entries().get(i)) {
             edit = Some((e.entry_id, e.custom_name.clone().unwrap_or_default()));
             ui.memory_mut(|m| m.request_focus(egui::Id::new(("hist_rename", e.entry_id))));
@@ -226,7 +255,10 @@ fn render_row(
     let restorable = entry.can_restore();
     let time_str = entry.created_at.format("%H:%M").to_string();
 
-    let row_color = if parts.is_marker {
+    let unavailable = !restorable && entry.kind != HistoryEntryKind::SaveMarker;
+    let row_color = if unavailable {
+        egui::Color32::from_gray(110)
+    } else if parts.is_marker {
         match entry.kind {
             HistoryEntryKind::SaveMarker => egui::Color32::from_rgb(120, 170, 220),
             _ => egui::Color32::from_gray(150),
@@ -351,9 +383,22 @@ fn render_row(
                             .custom_name
                             .as_deref()
                             .is_some_and(|n| n == "⟲" || n.starts_with("Recovered ·"));
+                        let icon = if recovered {
+                            "⟲"
+                        } else if entry.kind == HistoryEntryKind::SaveMarker {
+                            "◆"
+                        } else if unavailable {
+                            "⊘"
+                        } else {
+                            "▶"
+                        };
                         ui.label(
-                            egui::RichText::new(if recovered { "⟲" } else { "▶" })
-                                .color(kind_color(entry.kind))
+                            egui::RichText::new(icon)
+                                .color(if unavailable {
+                                    egui::Color32::from_gray(100)
+                                } else {
+                                    kind_color(entry.kind)
+                                })
                                 .size(13.0),
                         );
                         if let Some(cs) = entry.finish_time_cs {
@@ -396,7 +441,15 @@ fn render_row(
                         } else if let Some(name) =
                             entry.custom_name.as_deref().filter(|_| !recovered)
                         {
-                            ui.label(egui::RichText::new(name).size(13.0).strong());
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(name)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(row_color),
+                                )
+                                .truncate(),
+                            );
                             if !parts.total.is_empty() {
                                 ui.label(
                                     egui::RichText::new(parts.total.trim())
@@ -428,11 +481,20 @@ fn render_row(
                 });
 
                 if !editing {
-                    let r = body
+                    let hover = if restorable {
+                        "Click to restore · right-click or F2 to rename"
+                    } else if entry.kind == HistoryEntryKind::SaveMarker {
+                        "Saved file marker · right-click or F2 to rename"
+                    } else {
+                        "Recording blob unavailable on disk · right-click to rename or unpin"
+                    };
+                    let mut r = body
                         .response
                         .interact(egui::Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Click to restore · right-click or F2 to rename");
+                        .on_hover_text(hover);
+                    if restorable {
+                        r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    }
                     crate::probe::tag_with(&r, || format!("history.row.{}", entry.entry_id));
                     let clicked = r.clicked();
                     r.context_menu(|ui| {
@@ -501,7 +563,7 @@ fn parse_entry(entry: &HistoryEntry) -> Parts {
                 .strip_prefix("Load: ")
                 .map(|name| format!("Loaded {}", name))
                 .unwrap_or_else(|| entry.label.clone()),
-            is_marker: true,
+            is_marker: false,
         },
         HistoryEntryKind::Snapshot => parse_snapshot(entry),
     }

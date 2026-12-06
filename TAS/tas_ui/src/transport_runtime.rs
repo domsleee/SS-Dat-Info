@@ -147,6 +147,22 @@ impl TransportRuntime {
         }
     }
 
+    pub(crate) fn status_label(&self) -> Option<&'static str> {
+        match &self.state {
+            TransportState::Running { controller, .. } => {
+                let phase = controller.phase_name();
+                if phase.starts_with("Restart") {
+                    Some("Restarting…")
+                } else if phase.starts_with("Watch") {
+                    Some("Watching replay…")
+                } else {
+                    Some("Syncing…")
+                }
+            }
+            TransportState::Idle => None,
+        }
+    }
+
     pub(crate) fn resume_or_playback_speed(&self) -> f32 {
         self.resume_speed.unwrap_or(self.playback_speed)
     }

@@ -727,6 +727,7 @@ impl RecordingHistory {
             });
         }
         let max_id_plus_1 = entries.iter().map(|e| e.entry_id + 1).max().unwrap_or(1);
+        let loaded_len = entries.len();
         self.entries = entries;
         self.next_entry_id = self
             .next_entry_id
@@ -736,7 +737,9 @@ impl RecordingHistory {
             .and_then(|id| self.entries.iter().position(|e| e.entry_id == id))
             .filter(|&i| self.entries[i].can_restore());
         self.enforce_capacity_preserving_none();
-        self.bump();
+        if self.entries.len() != loaded_len {
+            self.bump();
+        }
     }
 
     pub fn undo_depth(&self) -> usize {

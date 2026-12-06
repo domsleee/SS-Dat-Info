@@ -3,7 +3,6 @@ use tas_shared::{TasCommand, TasMode};
 
 use crate::history_runtime::BufferOperation;
 use crate::panels::{history, transport};
-use crate::pico::PicoState;
 use crate::transport_runtime::normalize_playback_speed;
 use crate::{
     editor, game_connection, history_runtime, history_store, host, recording, session, settings,
@@ -25,7 +24,6 @@ pub(crate) struct TasApp {
     pub(crate) view: view::View,
 
     pub(crate) settings: settings::Settings,
-    pub(crate) pico: PicoState,
     pub(crate) log_lines: ui_log::UiLog,
 }
 
@@ -43,7 +41,6 @@ impl TasApp {
         Self {
             conn: game_connection::GameConnection::new(now),
             host,
-            pico: PicoState::new(),
             history: history_runtime::HistoryRuntime::new(settings.history_cap),
             take: take_buffer::TakeBuffer::default(),
             log_lines: ui_log::UiLog::default(),
@@ -73,14 +70,6 @@ impl TasApp {
             .map(|store| format!("Crash recovery: {}", store.root().display()));
         app.log_lines = ui_log::UiLog::new(&history_dir);
 
-        if std::env::var_os("SSB_INTERFACE_E2E_RECORDING").is_none() {
-            app.pico.connect();
-            let msg = match app.pico.error.as_deref() {
-                None => format!("Pico data interface connected on {}", app.pico.port_name),
-                Some(error) => format!("Pico auto-detect: {error}"),
-            };
-            app.log_lines.push(msg);
-        }
         for msg in history_notices {
             app.push_log(&msg);
         }
@@ -430,6 +419,22 @@ impl TasApp {
     }
 
     pub(crate) fn run_buffer_operation(&mut self, op: BufferOperation) {
+        if matches!(op, BufferOperation::Undo | BufferOperation::Redo) {
+            let recording_active = self.session.active.is_some()
+                || self
+                    .conn
+                    .shared
+                    .as_ref()
+                    .is_some_and(|s| s.mode_volatile() == TasMode::Rec as u32);
+            let nothing_to_step = match op {
+                BufferOperation::Undo => self.history.list.undo_depth() == 0,
+                BufferOperation::Redo => self.history.list.redo_depth() == 0,
+                _ => false,
+            };
+            if !recording_active && nothing_to_step {
+                return;
+            }
+        }
         if !self.stop_active_session_for_load() {
             return;
         }
@@ -628,23 +633,16 @@ impl TasApp {
                     }
                 }
             }
-            let need_snapshot = current_mode == TasMode::Rec as u32
-                || (self.session.last_mode == TasMode::Rec as u32
-                    && current_mode != TasMode::Rec as u32);
-            let state_snapshot = if need_snapshot {
-                self.conn
-                    .shared
-                    .as_ref()
-                    .map(|shared| recording::RecordingSnapshot::from_state(shared.state()))
-            } else {
-                None
-            };
             if current_mode != self.session.last_mode {
                 if self.session.last_mode == TasMode::Rec as u32
                     && current_mode != TasMode::Rec as u32
                 {
-                    if let Some(snap) = state_snapshot.as_ref() {
-                        self.finalize_recording_session(snap, recorded);
+                    if let Some((final_recorded, snap)) = self.conn.shared.as_ref().map(|shared| {
+                        let snap = recording::RecordingSnapshot::from_state(shared.state());
+                        let count = snap.recorded_count.max(recorded);
+                        (count, snap)
+                    }) {
+                        self.finalize_recording_session(&snap, final_recorded);
                     }
                 }
                 if current_mode == TasMode::Rec as u32 {
@@ -661,11 +659,8 @@ impl TasApp {
                 }
                 self.session.last_mode = current_mode;
             }
-            if current_mode == 1 {
-                if let Some(snap) = state_snapshot.as_ref() {
-                    self.update_recording_recovery_progress(snap);
-                }
-
+            if current_mode == TasMode::Rec as u32 {
+                self.update_recording_recovery_progress(recorded);
                 self.watch_finish_line();
             }
         }
