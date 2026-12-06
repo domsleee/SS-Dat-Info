@@ -6,7 +6,7 @@
 #include "../input_gate.hpp"
 #include "cycle_cave.hpp"
 #include "menu_cave.hpp"
-#include <safetyhook.hpp>
+#include <safetyhook/safetyhook.hpp>
 
 inline TasSharedState* g_keyHandlerCaveState = nullptr;
 

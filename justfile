@@ -16,6 +16,9 @@ display_config_helper:
 [parallel]
 tas: tas_dll tas_rust
 
+[parallel]
+tas_package: tas_dll tas_ui_bin
+
 final recipe="tas":
     $env:CARGO_PROFILE_RELEASE_LTO = 'fat'; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'; $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'; just --set supreme_folder '{{supreme_folder}}' --set dc_profile '{{dc_profile}}' {{recipe}}
 
@@ -24,7 +27,10 @@ tas_dll:
     & "$vsPath\MSBuild\Current\Bin\MSBuild.exe" .\TAS\TAS_Helper\TAS_Helper.vcxproj /v:minimal /p:Configuration=Release /p:Platform=Win32 /m
 
 tas_rust:
-    cd TAS && cargo build --release
+    cd TAS && cargo build --release --locked
+
+tas_ui_bin:
+    cd TAS && cargo build --release --locked --bin tas_ui
 
 test_dll:
     & .\TAS\tools\test_dll_hidden.ps1
@@ -52,7 +58,8 @@ require_supreme_folder:
     @if ('{{supreme_folder}}' -eq '') { Write-Error 'SUPREME_FOLDER is not set. Point it at the game folder, e.g. $env:SUPREME_FOLDER = "D:\Games\Supreme", or run just --set supreme_folder D:\Games\Supreme <recipe>.'; exit 1 }; \
     if (!(Test-Path '{{supreme_folder}}\Supreme.exe')) { Write-Error 'SUPREME_FOLDER is "{{supreme_folder}}" but it does not contain Supreme.exe.'; exit 1 }
 
-deploy: require_supreme_folder tas display_config_helper stop_game
+[private]
+stage_tas: require_supreme_folder
     $dest = '{{supreme_folder}}\Display_Config_Resources\TAS'; \
     if (!(Test-Path $dest)) { New-Item -ItemType Directory -Path $dest | Out-Null }; \
     Copy-Item .\TAS\TAS_Helper\Release\TAS_Helper.dll $dest\ -Force; \
@@ -60,6 +67,8 @@ deploy: require_supreme_folder tas display_config_helper stop_game
     Copy-Item .\TAS\target\release\tas_test.exe $dest\ -Force; \
     Copy-Item .\Display_Config\Display_Config_Resources\Injector\Release\Injector.exe '{{supreme_folder}}\Display_Config_Resources\' -Force; \
     Write-Host "Deployed TAS and Injector.exe to $dest"
+
+deploy: require_supreme_folder tas display_config_helper stop_game stage_tas
 
 relaunch: require_supreme_folder
     Start-Process -FilePath '{{supreme_folder}}\Supreme.exe' -WorkingDirectory '{{supreme_folder}}'; \
@@ -79,24 +88,34 @@ stage_display_config profile: require_supreme_folder
     Copy-Item .\Display_Config\output\Display_Config_Resources\* $dest\ -Recurse -Force; \
     Write-Host "Deployed Display_Config ({{profile}}) to {{supreme_folder}}"
 
+[private]
+stage_display_config_core profile: require_supreme_folder
+    Copy-Item .\Display_Config\output\Display_Config.exe '{{supreme_folder}}\' -Force; \
+    $dest = '{{supreme_folder}}\Display_Config_Resources'; \
+    if (!(Test-Path $dest)) { New-Item -ItemType Directory -Path $dest | Out-Null }; \
+    Copy-Item .\Display_Config\output\Display_Config_Resources\Display_Config_Helper.dll $dest\ -Force; \
+    Copy-Item .\Display_Config\output\Display_Config_Resources\Injector.exe $dest\ -Force; \
+    Write-Host "Deployed Display_Config ({{profile}}) to {{supreme_folder}}"
+
 deploy_display_config: require_supreme_folder display_config stop_game (stage_display_config dc_profile)
 
 [private]
 display_config_debug:
     cd Display_Config && just --set dc_profile debug display_config display_config_helper
 
-deploy_all: deploy deploy_display_config
+deploy_all: require_supreme_folder display_config tas_rust stop_game (stage_display_config dc_profile)
+    Copy-Item .\TAS\target\release\tas_test.exe '{{supreme_folder}}\Display_Config_Resources\TAS\' -Force
 
-deploy_all_fast: deploy display_config_debug (stage_display_config "debug")
+deploy_all_fast: require_supreme_folder display_config_debug tas stop_game (stage_display_config_core "debug") stage_tas
 
 test:
-    cd TAS && cargo test --release --workspace
+    cd TAS && cargo test --release --workspace --locked
 
 test_all: test test_tools test_dll
 
 check_all: test_all
     cd TAS && cargo fmt --all --check
-    cd TAS && cargo clippy --workspace --all-targets -- -D warnings
+    cd TAS && cargo clippy --workspace --all-targets --locked -- -D warnings
 
 test_tools:
     python TAS/tools/check_no_comments.py

@@ -26,7 +26,7 @@ display_config_helper:
     cp .\Display_Config_Resources\Injector\Release\Injector.exe ./output/Display_Config_Resources/
 
 tas_helper:
-    just --justfile ../justfile tas; \
+    just --justfile ../justfile tas_package; \
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; \
     New-Item -ItemType Directory -Force ./output/Display_Config_Resources/TAS | Out-Null; \
     cp ..\TAS\TAS_Helper\Release\TAS_Helper.dll ./output/Display_Config_Resources/TAS/; \

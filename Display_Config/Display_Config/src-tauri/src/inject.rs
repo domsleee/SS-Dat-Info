@@ -92,10 +92,10 @@ pub async fn run_tas_inject() -> Result<String, String> {
     let tas_ui_path = tas_folder.join("tas_ui.exe");
     require_tas_ui(&tas_ui_path)?;
 
-    if !injector_path.exists() {
+    if !injector_path.is_file() {
         return Err(format!("Injector not found at {}", injector_path.display()));
     }
-    if !dll_path.exists() {
+    if !dll_path.is_file() {
         return Err(format!(
             "TAS_Helper.dll not found at {}",
             dll_path.display()
@@ -111,7 +111,7 @@ pub async fn run_tas_inject() -> Result<String, String> {
 
     if !status.success() {
         return Err("Injector.exe failed.\nIs Supreme.exe running? If so, see \
-             Display_Config_Resources\\Injector.log and TAS_Helper.log."
+             Display_Config_Resources\\Injector.log and TAS_Helper.log (next to Supreme.exe)."
             .to_string());
     }
 

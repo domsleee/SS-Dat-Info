@@ -5,7 +5,7 @@
 #include "../game_addresses.hpp"
 #include "../input_gate.hpp"
 #include "key_handler_cave.hpp"
-#include <safetyhook.hpp>
+#include <safetyhook/safetyhook.hpp>
 
 inline TasSharedState* g_observerCaveState = nullptr;
 static SafetyHookInline observerHook{};

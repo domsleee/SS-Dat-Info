@@ -51,17 +51,30 @@
         </div>
       </div>
       <v-divider class="my-1" />
-      <v-checkbox
-        v-model="trainerSettings.enableTas"
-        label="Enable TAS"
-        hint="Inject TAS_Helper.dll for tool-assisted speedrun recording/playback"
-        persistent-hint
-      />
+      <div class="d-flex ga-1 align-center">
+        <v-checkbox
+          v-model="trainerSettings.enableTas"
+          label="Enable TAS"
+        />
+        <v-tooltip
+          text="Inject TAS_Helper.dll for tool-assisted speedrun recording/playback"
+          location="bottom"
+        >
+          <template #activator="{ props }">
+            <v-icon
+              :icon="mdiInformation"
+              class="text-medium-emphasis"
+              v-bind="props"
+            />
+          </template>
+        </v-tooltip>
+      </div>
     </v-card-text>
   </v-card>
 </template>
 
 <script setup lang="ts">
+import { mdiInformation } from "@mdi/js";
 import { useTrainerUISettingsStore } from "@/stores/trainerSettings";
 import EnableLoggingTooltip from "./EnableLoggingTooltip.vue";
 import FovSelectorRow from "./FovSelectorRow.vue";

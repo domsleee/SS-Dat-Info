@@ -19,13 +19,13 @@ export async function handlePlayAsync(playLoading: Ref<boolean>) {
     console.log(await commands.writeLanguage(useRenderSettingsStore().renderSettings.language));
     const { trainerSettings: trainerUISettings } = useTrainerUISettingsStore();
     const trainerSettings = getTrainerSettingsFromUI(trainerUISettings);
-    if (requiresInject(trainerSettings)) {
-      const r2 = await commands.runInject(trainerSettings);
-      console.log(r2);
-    }
     if (trainerUISettings.enableTas) {
       const tasResult = await commands.runTasInject();
       console.log(tasResult);
+    }
+    if (requiresInject(trainerSettings)) {
+      const r2 = await commands.runInject(trainerSettings);
+      console.log(r2);
     }
     await getCurrentWindow().setFocus();
     playLoading.value = false;

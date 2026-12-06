@@ -115,12 +115,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: Display_Config/Display_Config/src-tauri -> target
+          workspaces: |
+            Display_Config/Display_Config/src-tauri -> target
+            TAS -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: extractions/setup-just@v4
-      - uses: arduino/setup-task@v3
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
       - run: cd Display_Config/Display_Config && bun install --frozen-lockfile
       - run: cd Display_Config/Display_Config && just
   tasTest:
@@ -142,7 +141,7 @@ jobs:
           $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           & "$vsPath\MSBuild\Current\Bin\MSBuild.exe" TAS/TAS_Helper/TAS_Helper.vcxproj /v:minimal /p:Configuration=Release /p:Platform=Win32 /m
       - name: Build TAS Rust binaries for staging
-        run: cd TAS && cargo build --release
+        run: cd TAS && cargo build --release --locked
       - name: Build injector (TAS payload)
         shell: pwsh
         run: |

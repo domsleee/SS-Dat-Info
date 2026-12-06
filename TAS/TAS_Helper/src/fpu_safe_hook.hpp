@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
-#include <safetyhook.hpp>
+#include <safetyhook/safetyhook.hpp>
 
 inline thread_local uint16_t g_hookFpuControlWord = 0;
 
