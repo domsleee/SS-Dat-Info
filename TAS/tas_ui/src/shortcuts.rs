@@ -2,7 +2,7 @@ use eframe::egui;
 use tas_shared::TasCommand;
 
 use crate::panels::transport;
-use crate::{recording, win32, TasApp};
+use crate::{win32, TasApp};
 
 pub(crate) fn compute_global_key_edges(now: [bool; 4], prev: &mut [bool; 4]) -> [bool; 4] {
     let mut edges = [false; 4];
@@ -205,22 +205,7 @@ impl TasApp {
             self.view.timeline.zoom_center(1.25);
         }
         if save {
-            let level = self.conn.level_for_save().map(str::to_string);
-            if let Some(shared) = self.conn.shared.as_ref() {
-                if let Some(path) = recording::save_dialog(
-                    self.host.as_ref(),
-                    shared.state(),
-                    &mut self.log_lines,
-                    level.as_deref(),
-                    self.take.stamps(),
-                ) {
-                    self.history.list.push_save_marker(
-                        shared.state(),
-                        &path,
-                        self.take.stamps().cloned(),
-                    );
-                }
-            }
+            self.save_recording_flow();
         }
         if open {
             self.load_recording_flow();

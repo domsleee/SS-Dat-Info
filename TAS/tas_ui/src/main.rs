@@ -116,6 +116,12 @@ mod tests {
         use tas_shared::{TAS_RENDERER_DIRECTX7, TAS_RENDERER_OPENGL};
 
         let mut app = test_app();
+        app.history
+            .list
+            .set_live_physics(Some("DirectX 7/24-bit".into()));
+        app.history
+            .list
+            .set_live_rider(Some("Vincent · regular".into()));
         app.history.list.set_live_stamps(recording::IdentityStamps {
             renderer_id: Some(TAS_RENDERER_DIRECTX7),
             fpu_control_word: Some(0x007F),
@@ -139,9 +145,13 @@ mod tests {
             std::path::Path::new("keith.tasrec"),
             Some(keith.clone()),
         ));
-        assert_eq!(app.history.list.entries().last().unwrap().stamps, keith);
+        let loaded_entry = app.history.list.entries().last().unwrap();
+        assert_eq!(loaded_entry.stamps, keith);
+        assert_eq!(loaded_entry.rider.as_deref(), Some("Keith · regular"));
+        assert_eq!(loaded_entry.physics.as_deref(), Some("OpenGL/53-bit"));
         app.adopt_selected_entry_stamps();
         assert_eq!(app.take.identity.stamps, Some(keith.clone()));
+        assert_eq!(app.take.identity.rider.as_deref(), Some("Keith · regular"));
         let path =
             std::env::temp_dir().join(format!("identity_chain_{}.tasrec", std::process::id()));
         recording::RecordingFile::save(&file_state, &path, app.take.identity.stamps.as_ref())
@@ -156,8 +166,27 @@ mod tests {
             0,
             app.take.identity.stamps.clone(),
         ));
-        assert_eq!(app.history.list.entries().last().unwrap().stamps, keith);
+        let edited_entry = app.history.list.entries().last().unwrap();
+        assert_eq!(edited_entry.stamps, keith);
+        assert_eq!(edited_entry.rider.as_deref(), Some("Keith · regular"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn stop_active_session_for_load_finalizes_rec_that_stopped_during_dialog() {
+        let mut app = idle_in_level_app(120);
+        app.session.last_mode = TasMode::Rec as u32;
+        app.session.active = Some(crate::session::ActiveSession {
+            kind: recording::RecordingSessionKind::Rec,
+            start_tick: 0,
+            max_recorded_count: 120,
+        });
+        app.session.finish.at_tick = Some(119);
+        assert!(app.stop_active_session_for_load());
+        assert!(app.session.active.is_none());
+        assert_eq!(app.session.last_mode, TasMode::Off as u32);
+        assert_eq!(app.session.finish.at_tick, None);
+        assert_eq!(app.history.list.len(), 1);
     }
 
     #[test]

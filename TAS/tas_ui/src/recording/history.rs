@@ -326,10 +326,12 @@ impl RecordingHistory {
         }
     }
 
+    #[cfg(test)]
     pub fn push_snapshot(&mut self, state: &TasSharedState, label: impl Into<String>) -> bool {
         self.push_snapshot_data(RecordingSnapshot::from_state(state), label)
     }
 
+    #[cfg(test)]
     pub fn push_snapshot_data(
         &mut self,
         snapshot: RecordingSnapshot,
@@ -339,9 +341,7 @@ impl RecordingHistory {
             snapshot,
             label.into(),
             HistoryEntryKind::Snapshot,
-            None,
-            None,
-            None,
+            SnapshotMeta::default(),
         )
     }
 
@@ -357,9 +357,31 @@ impl RecordingHistory {
             snapshot,
             label.into(),
             HistoryEntryKind::Snapshot,
-            Some((start_tick, end_tick)),
-            None,
-            stamps,
+            SnapshotMeta {
+                session: Some((start_tick, end_tick)),
+                stamps,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn push_edited_snapshot(
+        &mut self,
+        snapshot: RecordingSnapshot,
+        label: impl Into<String>,
+        stamps: Option<IdentityStamps>,
+        level: Option<String>,
+    ) -> bool {
+        self.push_snapshot_entry(
+            snapshot,
+            label.into(),
+            HistoryEntryKind::Snapshot,
+            SnapshotMeta {
+                session: Some((0, 0)),
+                stamps,
+                level_override: Some(level),
+                ..Default::default()
+            },
         )
     }
 
@@ -375,9 +397,11 @@ impl RecordingHistory {
             snapshot,
             label.into(),
             HistoryEntryKind::Snapshot,
-            Some((start_tick, end_tick)),
-            finish,
-            None,
+            SnapshotMeta {
+                session: Some((start_tick, end_tick)),
+                finish,
+                ..Default::default()
+            },
         )
     }
 
@@ -388,13 +412,18 @@ impl RecordingHistory {
         stamps: Option<IdentityStamps>,
     ) -> bool {
         let label = format!("Load: {}", short_file_label(path));
+        let file_level = tas_shared::level::code_from_recording_name(&path.to_string_lossy())
+            .map(str::to_string)
+            .or_else(|| self.live_level.clone());
         self.push_snapshot_entry(
             RecordingSnapshot::from_state(state),
             label,
             HistoryEntryKind::LoadSnapshot,
-            None,
-            None,
-            stamps,
+            SnapshotMeta {
+                stamps,
+                level_override: Some(file_level),
+                ..Default::default()
+            },
         )
     }
 
@@ -404,14 +433,16 @@ impl RecordingHistory {
         path: &Path,
         stamps: Option<IdentityStamps>,
     ) {
-        let pushed = self.current_index.is_none()
-            && state.recorded_count > 0
-            && self.push_snapshot(state, "Current recording");
-        if let Some((id, stamps)) = pushed
-            .then(|| self.current_entry_id().zip(stamps))
-            .flatten()
-        {
-            self.set_stamps(id, stamps);
+        if self.current_index.is_none() && state.recorded_count > 0 {
+            self.push_snapshot_entry(
+                RecordingSnapshot::from_state(state),
+                "Current recording".to_string(),
+                HistoryEntryKind::Snapshot,
+                SnapshotMeta {
+                    stamps,
+                    ..Default::default()
+                },
+            );
         }
         let label = format!("Save: {}", short_file_label(path));
         let mut marker =
@@ -563,6 +594,7 @@ impl RecordingHistory {
         self.update_entry(entry_id, physics, |e| &mut e.physics)
     }
 
+    #[cfg(test)]
     pub fn set_stamps(&mut self, entry_id: u64, stamps: IdentityStamps) -> bool {
         self.update_entry(entry_id, stamps, |e| &mut e.stamps)
     }
@@ -771,18 +803,19 @@ impl RecordingHistory {
         snapshot: RecordingSnapshot,
         label: String,
         kind: HistoryEntryKind,
-        session: Option<(u32, u32)>,
-        finish: Option<FinishStamp>,
-        stamps: Option<IdentityStamps>,
+        meta: SnapshotMeta,
     ) -> bool {
         if snapshot.recorded_count == 0 {
             return false;
         }
 
+        let level = meta
+            .level_override
+            .unwrap_or_else(|| self.live_level.clone());
         let clock_start = crate::start_line::start_cross_tick(
             snapshot.rec_coords.as_ref(),
             snapshot.recorded_count,
-            self.live_level.as_deref(),
+            level.as_deref(),
         );
         let mut entry = HistoryEntry::new(
             label,
@@ -794,15 +827,22 @@ impl RecordingHistory {
         );
         entry.entry_id = self.alloc_id();
         entry.clock_start = clock_start;
-        entry.level = self.live_level.clone();
-        entry.physics = self.live_physics.clone();
-        entry.rider = self.live_rider.clone();
-        entry.stamps = stamps
-            .or_else(|| self.live_stamps.clone())
-            .unwrap_or_default();
-        entry.finish_time_cs = finish.map(|f| f.cs);
-        entry.finish_time_exact = finish.is_some_and(|f| f.exact);
-        if let Some((start_tick, end_tick)) = session {
+        entry.level = level;
+        match meta.stamps {
+            Some(stamps) => {
+                entry.physics = stamps.physics_label();
+                entry.rider = stamps.rider_label();
+                entry.stamps = stamps;
+            }
+            None => {
+                entry.physics = self.live_physics.clone();
+                entry.rider = self.live_rider.clone();
+                entry.stamps = self.live_stamps.clone().unwrap_or_default();
+            }
+        }
+        entry.finish_time_cs = meta.finish.map(|f| f.cs);
+        entry.finish_time_exact = meta.finish.is_some_and(|f| f.exact);
+        if let Some((start_tick, end_tick)) = meta.session {
             entry = entry.with_session(start_tick, end_tick);
         }
         self.entries.push(entry);
@@ -813,6 +853,14 @@ impl RecordingHistory {
         self.bump();
         true
     }
+}
+
+#[derive(Default)]
+struct SnapshotMeta {
+    session: Option<(u32, u32)>,
+    finish: Option<FinishStamp>,
+    stamps: Option<IdentityStamps>,
+    level_override: Option<Option<String>>,
 }
 
 fn short_file_label(path: &Path) -> String {

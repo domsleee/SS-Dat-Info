@@ -111,6 +111,11 @@ impl RecoveryStore {
         Duration::from_millis(ms)
     }
 
+    pub fn begin_session(&mut self) {
+        self.last_recorded_count = 0;
+        self.last_write_at = None;
+    }
+
     pub fn take_write_job(
         &mut self,
         snapshot: &RecordingSnapshot,
@@ -163,12 +168,14 @@ impl RecoveryWriteJob {
 
 pub struct RecoveryWriter {
     inner: Result<crate::worker::CoalescingWriter<RecoveryWriteJob>, String>,
+    spawn_error_reported: std::sync::atomic::AtomicBool,
 }
 
 impl RecoveryWriter {
     pub fn new() -> Self {
         Self {
             inner: crate::worker::CoalescingWriter::spawn("recovery", RecoveryWriteJob::write),
+            spawn_error_reported: std::sync::atomic::AtomicBool::new(false),
         }
     }
     pub fn submit(&self, job: RecoveryWriteJob) -> bool {
@@ -180,7 +187,16 @@ impl RecoveryWriter {
     pub fn take_errors(&self) -> Vec<String> {
         match &self.inner {
             Ok(writer) => writer.take_errors(),
-            Err(error) => vec![error.clone()],
+            Err(error) => {
+                if !self
+                    .spawn_error_reported
+                    .swap(true, std::sync::atomic::Ordering::AcqRel)
+                {
+                    vec![error.clone()]
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 }

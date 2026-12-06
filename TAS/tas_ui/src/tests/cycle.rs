@@ -173,3 +173,33 @@ fn a_cont_summary_never_reports_an_earlier_cycles_outcome() {
         .expect("a summary");
     assert!(!summary.contains("3 attempts"), "{summary}");
 }
+
+#[test]
+fn arm_play_preserves_staged_continue_from_frame() {
+    let mut app = idle_in_level_app(200);
+    app.view.stage_continue_frame(145);
+    app.queue_restart_then(TasCommand::ArmPlay);
+    assert!(app.transport.is_running());
+    assert_eq!(app.view.continue_from_frame, 145);
+    assert_eq!(app.view.continue_from_text, "145");
+}
+
+#[test]
+fn refused_replacement_arm_keeps_running_cont_and_catchup_intact() {
+    let mut app = idle_in_level_app(200);
+    app.transport.playback_speed = 1.0;
+    app.settings.cont_catchup_speed = 64.0;
+    app.view.stage_continue_frame(120);
+    app.queue_restart_then(TasCommand::ArmContinue);
+    assert!(app.transport.is_running());
+    assert_eq!(app.transport.resume_speed, Some(1.0));
+
+    app.conn.shared.as_mut().unwrap().state_mut().level_id = 6;
+    app.take.identity.level = Some("FE".into());
+    app.queue_restart_then(TasCommand::ArmPlay);
+    assert_eq!(
+        app.transport.running_command(),
+        Some(TasCommand::ArmContinue)
+    );
+    assert_eq!(app.transport.resume_speed, Some(1.0));
+}

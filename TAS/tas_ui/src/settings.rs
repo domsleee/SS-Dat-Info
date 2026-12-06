@@ -41,19 +41,36 @@ fn settings_path() -> PathBuf {
 }
 
 fn renamed(old: PathBuf, new: PathBuf) -> PathBuf {
-    if !new.exists() && old.exists() {
-        let _ = std::fs::rename(&old, &new);
+    if !new.exists() && old.exists() && std::fs::rename(&old, &new).is_err() {
+        return old;
     }
     new
+}
+
+fn sanitize_catchup_speed(speed: f32) -> f32 {
+    if speed.is_finite() {
+        speed.clamp(1.0, 384.0)
+    } else {
+        Settings::default().cont_catchup_speed
+    }
 }
 
 impl Settings {
     pub fn load() -> Self {
         let path = settings_path();
-        match std::fs::read_to_string(&path) {
+        let mut settings: Self = match std::fs::read_to_string(&path) {
             Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
             Err(_) => Self::default(),
-        }
+        };
+        settings.sanitize();
+        settings
+    }
+
+    pub fn sanitize(&mut self) {
+        self.cont_catchup_speed = sanitize_catchup_speed(self.cont_catchup_speed);
+        self.playback_speed =
+            crate::transport_runtime::normalize_playback_speed(self.playback_speed);
+        self.history_cap = self.history_cap.max(1);
     }
 
     pub fn save(&self) {
@@ -87,5 +104,72 @@ fn game_data_root_from_exe() -> Option<PathBuf> {
         Some(exe_dir.join("data"))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renamed_moves_old_when_new_is_missing_and_keeps_new_when_both_exist() {
+        let root = std::env::temp_dir().join(format!("ssb_settings_mig_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let old = root.join("old.json");
+        let new = root.join("new.json");
+        std::fs::write(&old, "old").unwrap();
+        let chosen = renamed(old.clone(), new.clone());
+        assert_eq!(chosen, new);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "old");
+        assert!(!old.exists());
+
+        std::fs::write(&old, "legacy").unwrap();
+        std::fs::write(&new, "current").unwrap();
+        let chosen = renamed(old.clone(), new.clone());
+        assert_eq!(chosen, new);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "current");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renamed_falls_back_to_old_when_rename_fails() {
+        let root =
+            std::env::temp_dir().join(format!("ssb_settings_mig_fail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let old = root.join("old.json");
+        std::fs::write(&old, "keep").unwrap();
+        let impossible_new = root.join("missing_parent").join("new.json");
+        let chosen = renamed(old.clone(), impossible_new);
+        assert_eq!(chosen, old);
+        assert!(old.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sanitize_clamps_invalid_speeds_and_cap() {
+        let mut s = Settings {
+            playback_speed: -5.0,
+            cont_catchup_speed: 0.0,
+            history_cap: 0,
+            ..Default::default()
+        };
+        s.sanitize();
+        assert_eq!(s.playback_speed, 1.0);
+        assert_eq!(s.cont_catchup_speed, 1.0);
+        assert_eq!(s.history_cap, 1);
+
+        s.cont_catchup_speed = f32::NAN;
+        s.sanitize();
+        assert_eq!(s.cont_catchup_speed, 256.0);
+
+        s.cont_catchup_speed = 9999.0;
+        s.sanitize();
+        assert_eq!(s.cont_catchup_speed, 384.0);
     }
 }

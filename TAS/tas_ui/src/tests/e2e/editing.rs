@@ -130,3 +130,26 @@ fn an_edited_take_still_aborts_on_a_difference_before_the_edit() {
         h.log()
     );
 }
+
+#[test]
+fn clicking_another_block_while_start_is_focused_does_not_corrupt_it() {
+    let mut h = Harness::with_standard_take();
+    let original = h.input();
+    let entries = h.app.history.list.len();
+
+    h.click("timeline.block.L.110");
+    h.click("timeline.start");
+    h.click("timeline.block.R.130");
+    h.frames(2);
+
+    assert_eq!(h.input(), original);
+    assert_eq!(h.app.history.list.len(), entries);
+    assert_eq!(
+        h.app
+            .editor
+            .timeline
+            .selected
+            .map(|e| (e.bit, e.start, e.end)),
+        Some((RIGHT, 130, 170))
+    );
+}

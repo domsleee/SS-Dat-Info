@@ -78,10 +78,15 @@ pub fn decode_body(
         .checked_add(coords_size)
         .ok_or_else(|| "Recording coordinate length overflow".to_string())?;
     let mut rec_coords = vec![[0.0f32; 3]; count];
-    let has_coords = bytes.len() >= coords_end;
-    if !has_coords && bytes.len() != input_end {
+    let has_coords = if bytes.len() == coords_end {
+        count > 0
+    } else if bytes.len() == input_end {
+        false
+    } else if bytes.len() > coords_end {
+        return Err("Unexpected trailing bytes in recording".into());
+    } else {
         return Err("Truncated rec_coords".into());
-    }
+    };
     if has_coords {
         let (raw, _) = bytes[coords_start..coords_end].as_chunks::<4>();
         for (val, b) in rec_coords.iter_mut().flatten().zip(raw) {
@@ -90,7 +95,7 @@ pub fn decode_body(
                 return Err("Non-finite recording coordinate".into());
             }
         }
-    } else if require_coords {
+    } else if require_coords && count > 0 {
         return Err("Truncated rec_coords".into());
     }
     Ok(Decoded {
@@ -129,20 +134,55 @@ pub fn encode(
     }
     Ok(data)
 }
+fn unique_temp_path(path: &Path, counter: u64) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{}.{}.tmp", std::process::id(), counter));
+    std::path::PathBuf::from(name)
+}
+
+fn is_transient_rename_error(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(err.raw_os_error(), Some(5) | Some(32))
+}
+
 pub fn save_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-    let tmp = path.with_extension(format!(
-        "{}.{}.tmp",
-        std::process::id(),
-        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .map_err(|e| format!("failed to create {}: {}", tmp.display(), e))?;
+
+    let (tmp, mut file) = {
+        let mut created = None;
+        let mut last_err = None;
+        for _ in 0..16 {
+            let candidate = unique_temp_path(path, TMP_COUNTER.fetch_add(1, Ordering::Relaxed));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    created = Some((candidate, f));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last_err = Some(format!("failed to create {}: {}", candidate.display(), e));
+                    continue;
+                }
+                Err(e) => {
+                    return Err(format!("failed to create {}: {}", candidate.display(), e));
+                }
+            }
+        }
+        match created {
+            Some(pair) => pair,
+            None => {
+                return Err(last_err.unwrap_or_else(|| {
+                    format!("failed to create temp file for {}", path.display())
+                }));
+            }
+        }
+    };
+
     let written = file
         .write_all(data)
         .map_err(|e| format!("failed to write {}: {}", tmp.display(), e))
@@ -152,8 +192,18 @@ pub fn save_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
         });
     drop(file);
     let result = written.and_then(|()| {
-        std::fs::rename(&tmp, path)
-            .map_err(|e| format!("failed to publish recording {}: {}", path.display(), e))
+        let mut delay_ms = 10u64;
+        for attempt in 0..6 {
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt < 5 && is_transient_rename_error(&e) => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    delay_ms *= 2;
+                }
+                Err(e) => return Err(format!("failed to publish {}: {}", path.display(), e)),
+            }
+        }
+        unreachable!()
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -325,5 +375,29 @@ mod tests {
         let len = header_meta_len(&bytes).unwrap();
         assert!(decode_body(&bytes, len, TAS_MAX_TICKS + 1, true).is_err());
         assert!(decode_body(&bytes, len, 999_999_999, true).is_err());
+    }
+
+    #[test]
+    fn trailing_bytes_are_rejected_including_shrunk_legacy_count() {
+        let mut full = file_for(2, true);
+        let len = header_meta_len(&full).unwrap();
+        full.push(0);
+        assert!(decode_body(&full, len, 2, true).is_err());
+        assert!(decode_body(&full, len, 2, false).is_err());
+
+        let legacy = file_for(30, false);
+        let len = header_meta_len(&legacy).unwrap();
+        assert!(decode_body(&legacy, len, 2, false).is_err());
+
+        let zero_with_junk = file_for(1, false);
+        let len = header_meta_len(&zero_with_junk).unwrap();
+        assert!(decode_body(&zero_with_junk, len, 0, true).is_err());
+    }
+
+    #[test]
+    fn temp_names_preserve_full_filename() {
+        let a = unique_temp_path(Path::new("foo.json"), 1);
+        let b = unique_temp_path(Path::new("foo.tasrec"), 1);
+        assert_ne!(a, b);
     }
 }

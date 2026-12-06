@@ -5,7 +5,7 @@ use crate::drift_scan::DriftTracker;
 use crate::panels::timeline::TimelineView;
 use crate::panels::{config, history, input_script, log_panel, status, timeline, transport};
 use crate::ui_log::UiLog;
-use crate::{editor, history_store, pico, recording, script_watch, TasApp};
+use crate::{editor, history_store, pico, script_watch, TasApp};
 
 pub(crate) struct View {
     pub(crate) timeline: TimelineView,
@@ -110,26 +110,23 @@ impl TasApp {
         egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("File", |ui| {
-                    if ui.button("Save Recording...  Ctrl+S").clicked() {
+                    let can_save = self
+                        .conn
+                        .shared
+                        .as_ref()
+                        .is_some_and(|s| s.recorded_count_volatile() > 0);
+                    if ui
+                        .add_enabled(can_save, egui::Button::new("Save Recording...  Ctrl+S"))
+                        .clicked()
+                    {
                         ui.close_menu();
-                        let level = self.conn.level_for_save().map(str::to_string);
-                        if let Some(shared) = self.conn.shared.as_ref() {
-                            if let Some(path) = recording::save_dialog(
-                                self.host.as_ref(),
-                                shared.state(),
-                                &mut self.log_lines,
-                                level.as_deref(),
-                                self.take.stamps(),
-                            ) {
-                                self.history.list.push_save_marker(
-                                    shared.state(),
-                                    &path,
-                                    self.take.stamps().cloned(),
-                                );
-                            }
-                        }
+                        self.save_recording_flow();
                     }
-                    if ui.button("Load Recording...  Ctrl+O").clicked() {
+                    let connected = self.conn.shared.is_some();
+                    if ui
+                        .add_enabled(connected, egui::Button::new("Load Recording...  Ctrl+O"))
+                        .clicked()
+                    {
                         ui.close_menu();
                         self.load_recording_flow();
                     }

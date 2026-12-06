@@ -264,6 +264,10 @@ pub fn show(
         view.follow(pos as u32, total);
     }
     let editable = state.mode == TasMode::Off as u32;
+    if !editable {
+        edit.drag = None;
+        edit.field = None;
+    }
 
     let runs = runs_from_log(&state.input_log, total);
     if editable && edit.drag.is_none() {
@@ -395,6 +399,7 @@ pub fn show(
     }
 
     let mut block_rects: Vec<egui::Rect> = Vec::new();
+    let mut drag_just_ended = false;
     if editable {
         let pxpt = bar_width / span_f;
         let work_len = edit.work.len();
@@ -474,15 +479,20 @@ pub fn show(
                         if e != edit.work[i] {
                             edit.work[i] = e;
                             edit.selected = Some(e);
-                            edited = true;
                         }
                     }
                     if lr.drag_stopped() || rr.drag_stopped() || br.drag_stopped() {
-                        outcome.action_label =
-                            Some(edit_action_label(drag.mode, drag.orig, edit.work[i]));
+                        drag_just_ended = true;
+                        let final_ev = edit.work[i];
+                        let orig_ev = drag.orig;
+                        let drag_mode = drag.mode;
                         edit.drag = None;
-                        outcome.commit_undo = true;
-                        edited = true;
+                        if final_ev != orig_ev {
+                            outcome.action_label =
+                                Some(edit_action_label(drag_mode, orig_ev, final_ev));
+                            outcome.commit_undo = true;
+                            edited = true;
+                        }
                     }
                 }
             }
@@ -545,7 +555,7 @@ pub fn show(
         egui::pos2(bar_left, rows_top),
         egui::pos2(bar_left + bar_width, rows_bottom),
     );
-    let block_gesture = edit.drag.is_some() || outcome.commit_undo;
+    let block_gesture = edit.drag.is_some() || drag_just_ended || outcome.commit_undo;
     if !block_gesture && (response.clicked() || (response.dragged() && !editable)) {
         if let Some(pos) = response.interact_pointer_pos() {
             if open_lane_space(pos, lanes, &block_rects) {
@@ -626,28 +636,39 @@ fn edit_controls(
     let mut dragging = false;
     let mut released = false;
     let mut delete = false;
-    let mut field = |ui: &mut egui::Ui, value: &mut u32, name: &str| {
-        let r = ui.add(
-            egui::DragValue::new(value)
-                .speed(1.0)
-                .update_while_editing(false),
-        );
-        crate::probe::tag(&r, name);
-        changed |= r.changed();
-        dragging |= r.dragged();
-        released |= r.drag_stopped();
-    };
+    let mut field =
+        |ui: &mut egui::Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>, name: &str| {
+            let r = ui
+                .push_id((sel.bit, sel.start, sel.end, name), |ui| {
+                    ui.add(
+                        egui::DragValue::new(value)
+                            .range(range)
+                            .speed(1.0)
+                            .update_while_editing(false),
+                    )
+                })
+                .inner;
+            crate::probe::tag(&r, name);
+            changed |= r.changed();
+            dragging |= r.dragged();
+            released |= r.drag_stopped();
+        };
+    let start_max = ev
+        .end
+        .saturating_sub(MIN_LEN)
+        .min(total.saturating_sub(MIN_LEN));
+    let end_min = ev.start.saturating_add(MIN_LEN).min(total);
     ui.horizontal(|ui| {
         ui.colored_label(
             ROW_COLORS[row].1,
             format!("{} · press {}", ALL[row].1, ALL[row].2.to_ascii_lowercase()),
         );
         ui.label("Start");
-        field(ui, &mut ev.start, "timeline.start");
+        field(ui, &mut ev.start, 0..=start_max, "timeline.start");
         ui.weak("t");
         ui.monospace(format_game_time(ev.start, timer_anchor));
         ui.label("End");
-        field(ui, &mut ev.end, "timeline.end");
+        field(ui, &mut ev.end, end_min..=total, "timeline.end");
         ui.weak("t");
         ui.monospace(format_game_time(ev.end, timer_anchor));
         let length = ev.end.saturating_sub(ev.start);

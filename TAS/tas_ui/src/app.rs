@@ -203,18 +203,30 @@ impl TasApp {
     }
 
     pub(crate) fn stop_active_session_for_load(&mut self) -> bool {
-        self.editor.detach();
         let (mode, command_idle) = self
             .conn
             .shared
             .as_ref()
             .map(|s| (s.mode_volatile(), s.command_idle()))
             .unwrap_or((TasMode::Off as u32, true));
+        let had_session = mode == TasMode::Rec as u32 || self.session.active.is_some();
         if stop_is_acknowledged(mode, command_idle) && !self.transport.is_running() {
+            if had_session {
+                if let Some((recorded, snap)) = self.conn.shared.as_ref().map(|s| {
+                    (
+                        s.recorded_count_volatile(),
+                        recording::RecordingSnapshot::from_state(s.state()),
+                    )
+                }) {
+                    self.finalize_recording_session(&snap, recorded);
+                }
+            }
+            self.editor.detach();
+            self.session.last_mode = TasMode::Off as u32;
+            self.session.finish.clear(self.conn.live_finish_seq());
             self.sync_live_level();
             return true;
         }
-        let was_rec = mode == TasMode::Rec as u32;
         self.log_lines.push("Stopping active session before load");
         self.send_action_command(TasCommand::Stop);
         let deadline = self.host.now() + std::time::Duration::from_millis(250);
@@ -236,7 +248,8 @@ impl TasApp {
             );
             return false;
         }
-        if was_rec {
+        self.editor.detach();
+        if had_session {
             if let Some((recorded, snap)) = self.conn.shared.as_ref().map(|s| {
                 (
                     s.recorded_count_volatile(),
@@ -336,12 +349,17 @@ impl TasApp {
             } else {
                 label
             };
-            self.history.list.push_snapshot_data_with_session(
+            let take_level = self
+                .take
+                .identity
+                .level
+                .clone()
+                .or_else(|| self.history.list.live_level().map(str::to_string));
+            self.history.list.push_edited_snapshot(
                 snapshot,
                 label,
-                0,
-                0,
                 self.take.stamps().cloned(),
+                take_level,
             );
         }
         if let Some(command) = rearm {
@@ -369,6 +387,30 @@ impl TasApp {
 
         if self.conn.stale_check_due() && self.host.game_pid().is_none() {
             self.disconnect_from_dead_game();
+        }
+    }
+
+    pub(crate) fn save_recording_flow(&mut self) {
+        let level = self.conn.level_for_save().map(str::to_string);
+        let Some(shared) = self.conn.shared.as_ref() else {
+            self.log_lines
+                .push("Save ignored: not connected to the game");
+            return;
+        };
+        if shared.recorded_count_volatile() == 0 {
+            self.log_lines.push("Save ignored: nothing is recorded");
+            return;
+        }
+        if let Some(path) = recording::save_dialog(
+            self.host.as_ref(),
+            shared.state(),
+            &mut self.log_lines,
+            level.as_deref(),
+            self.take.stamps(),
+        ) {
+            self.history
+                .list
+                .push_save_marker(shared.state(), &path, self.take.stamps().cloned());
         }
     }
 
@@ -406,15 +448,23 @@ impl TasApp {
                 }
             }
             BufferOperation::Restore { entry_id, fallback } => {
-                let idx = entry_id
-                    .and_then(|id| {
-                        self.history
-                            .list
-                            .entries()
-                            .iter()
-                            .position(|e| e.entry_id == id)
-                    })
-                    .unwrap_or(fallback);
+                let idx = match entry_id {
+                    Some(id) => match self
+                        .history
+                        .list
+                        .entries()
+                        .iter()
+                        .position(|e| e.entry_id == id)
+                    {
+                        Some(pos) => pos,
+                        None => {
+                            self.log_lines
+                                .push("History restore aborted: that entry was evicted");
+                            return;
+                        }
+                    },
+                    None => fallback,
+                };
                 if !self.history.list.entry_on_current_level(idx) {
                     self.log_lines.push(format!(
                         "History restore refused: that entry is not for the \
@@ -488,7 +538,9 @@ impl eframe::App for TasApp {
     fn on_exit(&mut self) {
         self.settings.playback_speed = self.playback_speed_for_settings();
         self.settings.save();
-        self.history.flush();
+        self.history
+            .flush_on_exit(self.host.now(), &mut self.log_lines);
+        self.log_lines.flush_to_file();
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -570,8 +622,9 @@ impl TasApp {
                     take_buffer::TakeBuffer::adopt_replayed_prefix(shared.state_mut(), splice);
                 }
             }
-            let need_snapshot =
-                current_mode == 1 || (self.session.last_mode == 1 && current_mode == 0);
+            let need_snapshot = current_mode == TasMode::Rec as u32
+                || (self.session.last_mode == TasMode::Rec as u32
+                    && current_mode != TasMode::Rec as u32);
             let state_snapshot = if need_snapshot {
                 self.conn
                     .shared
@@ -581,7 +634,14 @@ impl TasApp {
                 None
             };
             if current_mode != self.session.last_mode {
-                if current_mode == 1 {
+                if self.session.last_mode == TasMode::Rec as u32
+                    && current_mode != TasMode::Rec as u32
+                {
+                    if let Some(snap) = state_snapshot.as_ref() {
+                        self.finalize_recording_session(snap, recorded);
+                    }
+                }
+                if current_mode == TasMode::Rec as u32 {
                     self.start_recording_session(continue_from, recorded);
                     self.take.recorded_live(
                         &self.history.list,
@@ -592,11 +652,6 @@ impl TasApp {
                     self.transport.clear_catchup();
                     self.transport.hand_over_to_rec(self.conn.shared.as_mut());
                     self.session.finish.restart(self.conn.live_finish_seq());
-                }
-                if self.session.last_mode == 1 && current_mode == 0 {
-                    if let Some(snap) = state_snapshot.as_ref() {
-                        self.finalize_recording_session(snap, recorded);
-                    }
                 }
                 self.session.last_mode = current_mode;
             }

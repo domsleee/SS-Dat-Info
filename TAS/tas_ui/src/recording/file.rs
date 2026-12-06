@@ -63,16 +63,31 @@ pub struct IdentityStamps {
 
 impl IdentityStamps {
     pub fn from_live(state: &TasSharedState) -> Self {
+        let (character, stance) = tas_shared::rider_pair(state);
         Self {
             renderer_id: (state.renderer_id != tas_shared::TAS_RENDERER_UNKNOWN)
                 .then_some(state.renderer_id),
             fpu_control_word: (state.fpu_control_word != 0).then_some(state.fpu_control_word),
-            rider_character: (state.rider_character != tas_shared::TAS_CHARACTER_UNKNOWN)
-                .then_some(state.rider_character),
-            rider_stance: (state.rider_stance != u32::MAX).then_some(state.rider_stance),
+            rider_character: (character != tas_shared::TAS_CHARACTER_UNKNOWN).then_some(character),
+            rider_stance: (stance != u32::MAX).then_some(stance),
             input_model: Some(state.input_model),
             trajectory_ticks: None,
         }
+    }
+
+    pub fn physics_label(&self) -> Option<String> {
+        tas_shared::physics_mode_label(
+            self.renderer_id.unwrap_or(tas_shared::TAS_RENDERER_UNKNOWN),
+            self.fpu_control_word.unwrap_or(0),
+        )
+    }
+
+    pub fn rider_label(&self) -> Option<String> {
+        tas_shared::rider_label(
+            self.rider_character
+                .unwrap_or(tas_shared::TAS_CHARACTER_UNKNOWN),
+            self.rider_stance.unwrap_or(u32::MAX),
+        )
     }
 
     pub fn input_model_or_injected(&self) -> u32 {
@@ -135,7 +150,8 @@ impl RecordingFile {
         identity: Option<&IdentityStamps>,
         recovery_session: Option<RecoverySessionContext>,
     ) -> Result<Vec<u8>, String> {
-        let count = state.recorded_count as usize;
+        let recorded_count = unsafe { std::ptr::read_volatile(&state.recorded_count) };
+        let count = recorded_count as usize;
         if count == 0 {
             return Err("Nothing recorded".into());
         }
@@ -145,7 +161,7 @@ impl RecordingFile {
 
         let mut meta = RecordingMetadata {
             version: state.version,
-            recorded_count: state.recorded_count,
+            recorded_count,
             timestamp: chrono::Local::now().to_rfc3339(),
             recovery_session,
             ..Default::default()

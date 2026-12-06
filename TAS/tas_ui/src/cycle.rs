@@ -63,19 +63,15 @@ impl TasApp {
     }
 
     pub(crate) fn queue_restart_then(&mut self, command: TasCommand) {
-        match self.transport.running_command() {
+        let replacing = match self.transport.running_command() {
             Some(running) if running == command => {
                 self.log_lines
                     .push(format!("{command:?} ignored: it is already in progress"));
                 return;
             }
-            Some(running) => {
-                self.log_lines
-                    .push(format!("{command:?} replaces the {running:?} in progress"));
-                self.reset_continue_runtime_state();
-            }
-            None => {}
-        }
+            Some(running) => Some(running),
+            None => None,
+        };
         self.check_game_health();
         let state = self.conn.shared.as_ref().map(|s| s.state());
         let request = ArmRequest {
@@ -97,15 +93,18 @@ impl TasApp {
             return;
         };
 
+        if let Some(running) = replacing {
+            self.log_lines
+                .push(format!("{command:?} replaces the {running:?} in progress"));
+            self.transport.clear_catchup();
+            self.reset_continue_runtime_state();
+        }
+
         let pending = match request.command {
             TasCommand::ArmContinue => Some(StartContext::Continue {
                 splice: request.continue_from_frame,
             }),
-            TasCommand::ArmPlay => {
-                self.view.continue_from_frame = 0;
-                self.view.continue_from_text = "0".to_string();
-                None
-            }
+            TasCommand::ArmPlay => None,
             _ => {
                 self.editor.detach();
                 Some(StartContext::Rec)

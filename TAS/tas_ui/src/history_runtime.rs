@@ -108,7 +108,16 @@ impl HistoryRuntime {
         }
     }
 
+    pub(crate) fn flush_on_exit(&mut self, now: Instant, log: &mut UiLog) {
+        self.persist_with_force(now, true, log);
+        self.flush();
+    }
+
     pub(crate) fn persist_if_needed(&mut self, now: Instant, log: &mut UiLog) {
+        self.persist_with_force(now, false, log);
+    }
+
+    fn persist_with_force(&mut self, now: Instant, force: bool, log: &mut UiLog) {
         let revision = self.list.revision();
         let Some(writer) = self.writer.as_ref() else {
             return;
@@ -123,8 +132,9 @@ impl HistoryRuntime {
             self.list.mark_durable(id, blob);
         }
         let failed = writer.failed_revision();
-        if failed == 0 {
+        if failed == 0 || self.last_persisted_revision >= failed {
             self.last_failed_revision = 0;
+            self.retry_after = None;
         } else if failed != self.last_failed_revision && failed > self.last_persisted_revision {
             self.last_failed_revision = failed;
             self.last_queued_revision = self.last_persisted_revision;
@@ -138,7 +148,7 @@ impl HistoryRuntime {
         if revision == self.last_persisted_revision || revision == self.last_queued_revision {
             return;
         }
-        if self.retry_after.is_some_and(|deadline| now < deadline) {
+        if !force && self.retry_after.is_some_and(|deadline| now < deadline) {
             return;
         }
         let entries = self.list.to_stored_entries();
@@ -153,14 +163,24 @@ impl HistoryRuntime {
     }
 
     pub(crate) fn clear_recovery_after_durable_persist(&mut self, now: Instant, log: &mut UiLog) {
-        self.persist_if_needed(now, log);
+        let target_revision = self.list.revision();
+        self.persist_with_force(now, true, log);
         let flush = self.writer.as_ref().map(|writer| {
             let result = writer.flush();
+            let durable_rev = writer.durable_revision();
             if result.is_ok() {
-                self.last_persisted_revision =
-                    self.last_persisted_revision.max(writer.durable_revision());
+                self.last_persisted_revision = self.last_persisted_revision.max(durable_rev);
             }
-            result
+            result.and_then(|()| {
+                if durable_rev >= target_revision {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "history revision {} is not durable yet (durable: {})",
+                        target_revision, durable_rev
+                    ))
+                }
+            })
         });
         let (durable, notice) = checkpoint_clear_decision(flush);
         if let Some(notice) = notice {

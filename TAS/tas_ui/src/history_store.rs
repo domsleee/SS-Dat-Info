@@ -183,22 +183,24 @@ impl HistoryStore {
         }
 
         let manifest_present = dir.join("manifest.json").exists();
-        if manifest.is_none() && !disk_ids.is_empty() {
-            quarantine_unmanifested_blobs(&dir, &disk_ids).map_err(|failed| {
-                format!(
-                    "history manifest unusable and orphan blobs {} could not be preserved; \
-                     history disabled to protect them",
-                    failed
-                        .iter()
-                        .map(|id| id.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            })?;
-            warnings.push(format!(
-                "unusable manifest — {} recording blob(s) preserved as *.tasrec.orphaned (not GC'd); re-import manually",
-                disk_ids.len()
-            ));
+        if manifest.is_none() {
+            if !disk_ids.is_empty() {
+                quarantine_unmanifested_blobs(&dir, &disk_ids).map_err(|failed| {
+                    format!(
+                        "history manifest unusable and orphan blobs {} could not be preserved; \
+                         history disabled to protect them",
+                        failed
+                            .iter()
+                            .map(|id| id.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })?;
+                warnings.push(format!(
+                    "unusable manifest — {} recording blob(s) preserved as *.tasrec.orphaned (not GC'd); re-import manually",
+                    disk_ids.len()
+                ));
+            }
             if manifest_present {
                 set_aside_unusable_manifest(&dir, &mut warnings);
             }

@@ -208,6 +208,9 @@ impl TasApp {
         continue_from_frame: u32,
         recorded_count: u32,
     ) {
+        if let Some(store) = self.history.recovery_store.as_mut() {
+            store.begin_session();
+        }
         let session = self.session.start(continue_from_frame, recorded_count);
         if session.kind == RecordingSessionKind::Rec {
             self.editor.detach();
