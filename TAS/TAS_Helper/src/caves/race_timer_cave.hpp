@@ -61,7 +61,7 @@ inline bool Install(GameAddresses& addr, TasSharedState* state) {
 
     g_state = state;
     if (g_state->race_seq & 1) InterlockedIncrement((volatile LONG*)&g_state->race_seq);
-    g_tickHook = CreateMidHook<TickCb>(sg + 0xB4B80);
+    g_tickHook = CreateIntegerMidHook<TickCb>(sg + 0xB4B80);
     if (!g_tickHook) g_state = nullptr;
     Log(std::format("Race timer: tick={}", (bool)g_tickHook));
     return (bool)g_tickHook;

@@ -259,7 +259,7 @@ impl GameConnection {
             .state()
             .crash_seq
             .load(std::sync::atomic::Ordering::Acquire);
-        if seq == self.crash_seq_seen {
+        if seq == self.crash_seq_seen || (seq & 1) != 0 {
             return;
         }
         self.crash_seq_seen = seq;

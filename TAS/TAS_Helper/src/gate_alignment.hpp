@@ -97,7 +97,9 @@ struct TickCaveDecision {
 };
 
 inline TickCaveDecision ComputeTickDecision(const TickCaveInput& in) {
-    const bool fast_forward = in.mode_play && in.playback_speed > 1.0f;
+    const bool speed_valid = in.playback_speed >= 0.01f && in.playback_speed <= 10000.0f;
+    const float speed = speed_valid ? in.playback_speed : 1.0f;
+    const bool fast_forward = in.mode_play && speed > 1.0f;
     const uint32_t aligned_splice =
         GateAlignedSplicePos(in.continue_from_frame, in.live_gate, in.gate_align_rec);
     const bool splice_parked = in.continue_from_frame > 0 && in.mode_play
@@ -106,7 +108,7 @@ inline TickCaveDecision ComputeTickDecision(const TickCaveInput& in) {
     const bool catchup_drain =
         !splice_parked
         && ((in.raw_ticks > TICK_CAVE_CATCHUP_THRESHOLD
-             && (in.mode_off || in.playback_speed == 1.0f || in.resumed_from_freeze))
+             && (in.mode_off || speed == 1.0f || in.resumed_from_freeze))
             || (in.splice_drain_pending && in.raw_ticks > 1));
 
     if (catchup_drain) {
@@ -120,7 +122,7 @@ inline TickCaveDecision ComputeTickDecision(const TickCaveInput& in) {
 
     int32_t realTick = in.raw_ticks;
     if (fast_forward && !splice_parked) {
-        realTick = ScaleFastForwardTicks(realTick, in.playback_speed, in.per_frame_cap);
+        realTick = ScaleFastForwardTicks(realTick, speed, in.per_frame_cap);
     }
     if (in.continue_from_frame > 0 && in.mode_play) {
         const int32_t remaining = static_cast<int32_t>(ContinueSpliceTickLimit(
@@ -136,7 +138,7 @@ inline TickCaveDecision ComputeTickDecision(const TickCaveInput& in) {
     if (realTick > in.per_frame_cap) {
         realTick = in.per_frame_cap;
     }
-    if ((in.mode_off || in.playback_speed <= 1.0f) && realTick > in.native_clamp_1x) {
+    if ((in.mode_off || speed <= 1.0f) && realTick > in.native_clamp_1x) {
         realTick = in.native_clamp_1x;
     }
     if (splice_parked) {
@@ -144,8 +146,8 @@ inline TickCaveDecision ComputeTickDecision(const TickCaveInput& in) {
     }
 
     const float tick_advance =
-        (!in.mode_off && in.playback_speed > 0.0f && in.playback_speed != 1.0f)
-            ? (in.native_tick_advance / in.playback_speed)
+        (!in.mode_off && speed != 1.0f)
+            ? (in.native_tick_advance / speed)
             : in.native_tick_advance;
 
     return TickCaveDecision{

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include "../stdafx.h"
 #include "../log.hpp"
 #include "../shared_state.hpp"
@@ -147,7 +148,7 @@ static bool ReadMenu(uint32_t uiMenu, MenuSnapshot& out) {
     return true;
 }
 
-inline volatile uint64_t g_lastExecuteMs = 0;
+inline std::atomic<uint64_t> g_lastExecuteMs{0};
 inline uint64_t g_lastSnapMs = 0;
 
 static void ChangePageCb(SafetyHookContext& ctx) {
@@ -293,8 +294,8 @@ static void ExecuteCb(SafetyHookContext& ctx) {
     auto* s = g_state;
     if (!s) return;
     const uint32_t uiMenu = (uint32_t)ctx.ecx;
-    g_lastExecuteMs = GetTickCount64();
-    if (!g_screen[0]) Snapshot(uiMenu, true);
+    g_lastExecuteMs.store(GetTickCount64(), std::memory_order_relaxed);
+    if (!g_screen[0]) Snapshot(uiMenu, false);
     const bool ran = ConsumeCommand(s, uiMenu);
     Snapshot(uiMenu, ran);
 }
@@ -302,9 +303,10 @@ static void ExecuteCb(SafetyHookContext& ctx) {
 inline void Housekeeping() {
     auto* s = g_state;
     if (!s) return;
+    const uint64_t last = g_lastExecuteMs.load(std::memory_order_relaxed);
     const uint64_t now = GetTickCount64();
-    const uint64_t last = g_lastExecuteMs;
-    const bool executing = last && now - last < kExecuteIdleMs;
+    const uint64_t age = (last && now >= last) ? (now - last) : 0;
+    const bool executing = last && age < kExecuteIdleMs;
     if (!executing && s->menu_screen[0]) Clear();
     const uint32_t seq = s->menu_cmd_seq;
     if (seq == s->menu_cmd_ack) {

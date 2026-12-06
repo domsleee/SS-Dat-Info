@@ -406,7 +406,7 @@ fn a_crashed_game_raises_the_banner_with_the_fault_and_the_call() {
         state.crash_game_call = tas_shared::TAS_GAME_CALL_TIME_CURRENT;
         state
             .crash_seq
-            .store(1, std::sync::atomic::Ordering::Release);
+            .store(2, std::sync::atomic::Ordering::Release);
     }
     app.on_game_pid_observed(None);
     let banner = app.conn.game_exit_banner.clone().expect("banner");
@@ -465,7 +465,7 @@ fn a_fault_behind_the_games_own_dialog_raises_the_banner_while_it_lives() {
         state.crash_game_call = tas_shared::TAS_GAME_CALL_MENU_TRIGGER;
         state
             .crash_seq
-            .store(1, std::sync::atomic::Ordering::Release);
+            .store(2, std::sync::atomic::Ordering::Release);
     }
     app.conn.poll_crash_record(11, &mut app.log_lines);
     let banner = app.conn.game_exit_banner.take().expect("banner");

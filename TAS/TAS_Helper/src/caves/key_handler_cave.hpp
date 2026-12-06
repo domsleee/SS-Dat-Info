@@ -11,9 +11,10 @@
 inline TasSharedState* g_keyHandlerCaveState = nullptr;
 
 inline bool MenuPauseNow() {
-    const uint64_t last_menu = menustate::g_lastExecuteMs;
-    return IsMenuPause(GetTickCount() - g_lastCycleMs, last_menu != 0,
-                       GetTickCount64() - last_menu);
+    const uint64_t last_menu = menustate::g_lastExecuteMs.load(std::memory_order_relaxed);
+    const uint64_t now = GetTickCount64();
+    const uint64_t age = (last_menu && now >= last_menu) ? (now - last_menu) : 0;
+    return IsMenuPause(GetTickCount() - g_lastCycleMs, last_menu != 0, age);
 }
 
 static SafetyHookInline keyDownHook{};

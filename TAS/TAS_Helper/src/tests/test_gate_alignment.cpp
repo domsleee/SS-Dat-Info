@@ -246,6 +246,34 @@ int main() {
                   && std::fabs(d.tick_advance - 0.005f) < 1e-6f,
               "decision_rec_mode_2x_does_not_fast_forward_scale");
     }
+    {
+        auto in = baseInput();
+        in.playback_speed = std::numeric_limits<float>::quiet_NaN();
+        in.raw_ticks = 35;
+        auto d = ComputeTickDecision(in);
+        check(!d.catchup_drain && d.ticks_to_run == 20
+                  && std::fabs(d.tick_advance - 0.01f) < 1e-6f,
+              "decision_nan_playback_speed_clamps_to_native_1x");
+    }
+    {
+        auto in = baseInput();
+        in.playback_speed = std::numeric_limits<float>::infinity();
+        in.raw_ticks = 35;
+        auto d = ComputeTickDecision(in);
+        check(!d.catchup_drain && d.ticks_to_run == 20
+                  && std::fabs(d.tick_advance - 0.01f) < 1e-6f,
+              "decision_infinite_playback_speed_clamps_to_native_1x");
+        in.playback_speed = 20000.0f;
+        auto d2 = ComputeTickDecision(in);
+        check(!d2.catchup_drain && d2.ticks_to_run == 20
+                  && std::fabs(d2.tick_advance - 0.01f) < 1e-6f,
+              "decision_overrange_playback_speed_clamps_to_native_1x");
+        in.playback_speed = 1e-38f;
+        auto d3 = ComputeTickDecision(in);
+        check(!d3.catchup_drain && d3.ticks_to_run == 20
+                  && std::fabs(d3.tick_advance - 0.01f) < 1e-6f,
+              "decision_subnormal_playback_speed_uses_native_advance");
+    }
 
     return FinishTests();
 }

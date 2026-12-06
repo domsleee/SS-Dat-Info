@@ -35,6 +35,10 @@ pub fn crash_record(state: &TasSharedState, pid: u32) -> Option<CrashRecord> {
         if seq1 == 0 {
             return None;
         }
+        if seq1 & 1 != 0 {
+            std::hint::spin_loop();
+            continue;
+        }
         let read = |v: &u32| unsafe { std::ptr::read_volatile(v) };
         let crash_pid = read(&state.crash_pid);
         let code = read(&state.crash_code);
@@ -117,7 +121,7 @@ mod tests {
         state.crash_module[..10].copy_from_slice(b"Kernel.dll");
         state.crash_module_offset = 0x2345;
         state.crash_game_call = TAS_GAME_CALL_TIME_CURRENT;
-        state.crash_seq.store(1, Ordering::Release);
+        state.crash_seq.store(2, Ordering::Release);
     }
 
     #[test]
@@ -174,5 +178,13 @@ mod tests {
             record.to_string(),
             "stack buffer overrun (0xC0000409) at 0x0BADF00D, outside any TAS call into the game"
         );
+    }
+
+    #[test]
+    fn odd_crash_seq_is_refused_as_in_progress() {
+        let mut state = zeroed_boxed();
+        crashed(&mut state);
+        state.crash_seq.store(1, Ordering::Release);
+        assert_eq!(crash_record(&state, 1234), None);
     }
 }

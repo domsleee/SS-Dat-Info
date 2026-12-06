@@ -1,4 +1,5 @@
 #pragma once
+#include <intrin.h>
 #include "../stdafx.h"
 #include "../log.hpp"
 #include "../gate_alignment.hpp"
@@ -30,36 +31,121 @@ typedef void(__thiscall* BB3B10Fn)(void* thisPtr, uint32_t keyIndex, uint32_t pr
                                     uint32_t unk, uint32_t arg4);
 
 static inline uint32_t GetKeyboardObject(GameAddresses* addr) {
-    uint32_t root = SafeRead32((uint32_t)addr->player_base);
-    return SafeRead32(root + GameAddresses::KEYBOARD_OBJ_OFFSET);
+    __try {
+        uint32_t root = *(uint32_t*)addr->player_base;
+        if (root < 0x10000) return 0;
+        return *(uint32_t*)(uintptr_t)(root + GameAddresses::KEYBOARD_OBJ_OFFSET);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
 }
 
 static inline uint32_t GetDIBuffer(uint32_t kbobj) {
     return SafeRead32(kbobj + GameAddresses::DI_BUFFER_PTR_OFFSET);
 }
 
-static uint32_t ExeBase() {
+static inline uint32_t ExeBase() {
+    if (g_cycleCaveAddr && g_cycleCaveAddr->exe) {
+        return (uint32_t)(uintptr_t)g_cycleCaveAddr->exe;
+    }
     static const uint32_t exe = (uint32_t)(uintptr_t)GetModuleHandleA(nullptr);
     return exe;
 }
 
+static uint32_t ObserverObject(uint32_t exe) {
+    __try {
+        uint32_t p = *(uint32_t*)(uintptr_t)(exe + GameAddresses::APP_STATE_PTR_RVA);
+        if (p < 0x10000) return 0;
+        p = *(uint32_t*)(uintptr_t)(p + GameAddresses::APP_GAME_OFFSET);
+        if (p < 0x10000) return 0;
+        return *(uint32_t*)(uintptr_t)(p + GameAddresses::GAME_KEYBOARD_OBSERVER_OFFSET);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
 static uint32_t ObserverObject() {
-    uint32_t p = SafeRead32(ExeBase() + GameAddresses::APP_STATE_PTR_RVA);
-    p = SafeRead32(p + GameAddresses::APP_GAME_OFFSET);
-    return SafeRead32(p + GameAddresses::GAME_KEYBOARD_OBSERVER_OFFSET);
+    return ObserverObject(ExeBase());
+}
+
+static volatile uint8_t* ObserverHeldPtr(uint32_t exe) {
+    __try {
+        uint32_t p = *(uint32_t*)(uintptr_t)(exe + GameAddresses::APP_STATE_PTR_RVA);
+        if (p < 0x10000) return nullptr;
+        p = *(uint32_t*)(uintptr_t)(p + GameAddresses::APP_GAME_OFFSET);
+        if (p < 0x10000) return nullptr;
+        p = *(uint32_t*)(uintptr_t)(p + GameAddresses::GAME_KEYBOARD_OBSERVER_OFFSET);
+        if (p < 0x10000) return nullptr;
+        uint32_t held = *(uint32_t*)(uintptr_t)(p + GameAddresses::OBSERVER_HELD_PTR_OFFSET);
+        return held >= 0x10000 ? (volatile uint8_t*)(uintptr_t)held : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
 }
 
 template <typename Op>
-static bool WithHeld(Op op) {
-    volatile uint8_t* held = (volatile uint8_t*)(uintptr_t)SafeRead32(
-        ObserverObject() + GameAddresses::OBSERVER_HELD_PTR_OFFSET);
-    if (!held) return false;
+static bool WithHeld(Op op, uint32_t exe = 0) {
+    const uint32_t base = exe ? exe : ExeBase();
     __try {
-        op(held);
+        uint32_t p = *(uint32_t*)(uintptr_t)(base + GameAddresses::APP_STATE_PTR_RVA);
+        if (p < 0x10000) return false;
+        p = *(uint32_t*)(uintptr_t)(p + GameAddresses::APP_GAME_OFFSET);
+        if (p < 0x10000) return false;
+        p = *(uint32_t*)(uintptr_t)(p + GameAddresses::GAME_KEYBOARD_OBSERVER_OFFSET);
+        if (p < 0x10000) return false;
+        uint32_t held_addr = *(uint32_t*)(uintptr_t)(p + GameAddresses::OBSERVER_HELD_PTR_OFFSET);
+        if (held_addr < 0x10000) return false;
+        op((volatile uint8_t*)(uintptr_t)held_addr);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+static bool WritePlayInputs(uint32_t kbobj, uint32_t exe, uint8_t mask, bool writeHeld,
+                            bool* heldOk) {
+    bool ok = true;
+    __try {
+        uint32_t buffer = *(uint32_t*)(uintptr_t)(kbobj + GameAddresses::DI_BUFFER_PTR_OFFSET);
+        if (buffer >= 0x10000) {
+            auto* buf = (uint8_t*)(uintptr_t)buffer;
+            buf[GameAddresses::KEY_LEFT]   = (mask & INPUT_LEFT)  ? 0x01 : 0x00;
+            buf[GameAddresses::KEY_RIGHT]  = (mask & INPUT_RIGHT) ? 0x01 : 0x00;
+            buf[GameAddresses::KEY_UP]     = (mask & INPUT_UP)    ? 0x01 : 0x00;
+            buf[GameAddresses::KEY_DOWN]   = (mask & INPUT_DOWN)  ? 0x01 : 0x00;
+            buf[GameAddresses::KEY_JUMP]   = (mask & INPUT_JUMP)  ? 0x01 : 0x00;
+            buf[GameAddresses::KEY_JUMP2]  = (mask & INPUT_JUMP)  ? 0x01 : 0x00;
+            buf[GameAddresses::KEY_SHIFT]  = (mask & INPUT_SHIFT) ? 0x01 : 0x00;
+            buf[GameAddresses::KEY_SHIFT2] = (mask & INPUT_SHIFT) ? 0x01 : 0x00;
+        }
+        if (writeHeld) {
+            uint32_t p = *(uint32_t*)(uintptr_t)(exe + GameAddresses::APP_STATE_PTR_RVA);
+            if (p < 0x10000) {
+                ok = false;
+            } else {
+                p = *(uint32_t*)(uintptr_t)(p + GameAddresses::APP_GAME_OFFSET);
+                if (p < 0x10000) {
+                    ok = false;
+                } else {
+                    p = *(uint32_t*)(uintptr_t)(p + GameAddresses::GAME_KEYBOARD_OBSERVER_OFFSET);
+                    if (p < 0x10000) {
+                        ok = false;
+                    } else {
+                        uint32_t held_addr = *(uint32_t*)(uintptr_t)(p + GameAddresses::OBSERVER_HELD_PTR_OFFSET);
+                        if (held_addr < 0x10000) {
+                            ok = false;
+                        } else {
+                            heldkeys::Write((volatile uint8_t*)(uintptr_t)held_addr, mask);
+                        }
+                    }
+                }
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    if (heldOk) *heldOk = ok;
+    return ok;
 }
 
 static bool FlushObserverQueue() {
@@ -161,20 +247,15 @@ static void CallBB3B10OnTransitions(TasSharedState* s, GameAddresses* addr,
     s->bb3b10_call_count++;
 }
 
-static void CapturePlayerCoords(TasSharedState* s, uint32_t index, bool isRec) {
-    if (!s->player_ptr) {
-        s->capture_ok = 0;
-        return;
-    }
-
-    uint32_t raw[3];
-    if (!SafeCopy(s->player_ptr + GameAddresses::PLAYER_X, raw, sizeof raw)) {
+static void StorePlayerCoords(TasSharedState* s, uint32_t index, bool isRec,
+                              bool hasPos, const uint32_t raw[3]) {
+    if (!s->player_ptr || !hasPos) {
         s->capture_ok = 0;
         return;
     }
 
     if (index < TAS_MAX_TICKS) {
-        memcpy(isRec ? s->rec_coords[index] : s->play_coords[index], raw, sizeof raw);
+        memcpy(isRec ? s->rec_coords[index] : s->play_coords[index], raw, sizeof(uint32_t) * 3);
 
         if (s->capture_ok && s->gate_index == 0 && index > 0) {
             const uint32_t* z = isRec ? (const uint32_t*)&s->rec_coords[0][0]
@@ -245,6 +326,8 @@ static void ApplyStopTransition(TasSharedState* s, bool protectRestart) {
 }
 
 static bool TryProcessStopCommand(TasSharedState* s) {
+    const uint32_t peek = *(volatile uint32_t*)&s->command;
+    if (peek != CMD_STOP && peek != CMD_STOP_FOR_RESTART) return false;
     const LONG cmd = InterlockedCompareExchange((volatile LONG*)&s->command, CMD_IDLE, CMD_IDLE);
     if (cmd != CMD_STOP && cmd != CMD_STOP_FOR_RESTART) return false;
     ApplyStopTransition(s, cmd == CMD_STOP_FOR_RESTART);
@@ -275,14 +358,16 @@ static void ArmRec(TasSharedState* s) {
     g_cyclePendingLog = 1;
 }
 
-static void ResetObservedHeld() {
-    memset(g_observedSeen, 0, sizeof(g_observedSeen));
+static void ResetObservedHeld(const TasSharedState* s) {
+    if (s->input_model != TAS_INPUT_MODEL_HELD) {
+        memset(g_observedSeen, 0, sizeof(g_observedSeen));
+    }
 }
 
 static void ArmPlay(TasSharedState* s) {
     g_cycleLogParam = s->recorded_count;
     ResetArmCounters(s);
-    ResetObservedHeld();
+    ResetObservedHeld(s);
 
     s->continue_from_frame = 0;
     g_contArmed = 0;
@@ -314,7 +399,7 @@ static void ArmContinue(TasSharedState* s) {
     }
     g_cycleLogParam = s->continue_from_frame;
     ResetArmCounters(s);
-    ResetObservedHeld();
+    ResetObservedHeld(s);
     s->mode = MODE_PLAY;
     g_contArmed = 1;
     s->cont_splice_approved = 0;
@@ -333,6 +418,7 @@ static void BeginRestart(TasSharedState* s) {
 }
 
 static bool TryProcessRestartCommand(TasSharedState* s) {
+    if (*(volatile uint32_t*)&s->command != CMD_RESTART) return false;
     const LONG cmd = InterlockedCompareExchange((volatile LONG*)&s->command, CMD_IDLE, CMD_IDLE);
     if (cmd != CMD_RESTART) return false;
     BeginRestart(s);
@@ -355,6 +441,7 @@ static void ProcessFrozenCommands(TasSharedState* s) {
 }
 
 static void ProcessCommand(TasSharedState* s) {
+    if (*(volatile uint32_t*)&s->command == CMD_IDLE) return;
     uint32_t cmd = (uint32_t)InterlockedCompareExchange(
         (volatile LONG*)&s->command, CMD_IDLE, CMD_IDLE);
     if (cmd == CMD_IDLE) return;
@@ -445,9 +532,10 @@ static void CompleteContinueSplice(TasSharedState* s) {
     }
 }
 
-static void PublishLivePosition(TasSharedState* s) {
+static void PublishLivePosition(TasSharedState* s, bool hasPos, const uint32_t raw[3]) {
+    if (!hasPos) return;
     float p[3];
-    if (!SafeCopy(s->player_ptr + GameAddresses::PLAYER_X, p, sizeof p)) return;
+    memcpy(p, raw, sizeof p);
     s->velocity_x = p[0] - s->player_x;
     s->velocity_y = p[1] - s->player_y;
     s->velocity_z = p[2] - s->player_z;
@@ -476,7 +564,8 @@ static void StopForLeftRace(TasSharedState* s) {
     s->cont_suppress_input = 0;
 }
 
-static void RecTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
+static void RecTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj, uint32_t exe,
+                    bool hasPos, const uint32_t rawPos[3]) {
     uint32_t index = s->recorded_count;
     if (index >= TAS_MAX_TICKS) {
         LogRing(s, LOG_WARN, "REC stopped: recording buffer full (TAS_MAX_TICKS)");
@@ -493,7 +582,7 @@ static void RecTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
             LogRing(s, LOG_WARN, "REC start: could not flush the keyboard observer's queue");
         }
         const uint8_t physical = GameHasFocus() ? SampleGAKS() : (uint8_t)0;
-        WithHeld([=](volatile uint8_t* held) { heldkeys::WriteReal(held, physical); });
+        WithHeld([=](volatile uint8_t* held) { heldkeys::WriteReal(held, physical); }, exe);
         WriteDIBufferReal(GetDIBuffer(kbobj), physical);
         g_prevMask = 0;
         g_ownedBits = 0;
@@ -501,15 +590,16 @@ static void RecTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
     g_execMode = MODE_REC;
     g_execTick = index;
     uint8_t mask = 0;
-    if (!WithHeld([&](volatile uint8_t* held) { mask = heldkeys::MaskOf(held); })) {
+    if (!WithHeld([&](volatile uint8_t* held) { mask = heldkeys::MaskOf(held); }, exe)) {
         LogRing(s, LOG_ERROR, "REC could not read the keyboard observer's held keys");
         s->capture_ok = 0;
     }
     s->input_log[index] = mask;
 
-    CapturePlayerCoords(s, index, true);
+    StorePlayerCoords(s, index, true, hasPos, rawPos);
 
-    s->recorded_count = index + 1;
+    _ReadWriteBarrier();
+    *(volatile uint32_t*)&s->recorded_count = index + 1;
 }
 
 static bool ReadCountdownTicks(uint32_t player, uint32_t* ticks) {
@@ -526,7 +616,8 @@ static bool ReadCountdownTicks(uint32_t player, uint32_t* ticks) {
     }
 }
 
-static void PlayTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
+static void PlayTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj, uint32_t exe,
+                     bool hasPos, const uint32_t rawPos[3]) {
     uint32_t pos = s->playback_pos;
 
     uint32_t countdown = 0;
@@ -563,15 +654,15 @@ static void PlayTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
     const bool valid = src != GATE_ALIGN_INVALID_SOURCE;
     uint8_t mask = valid ? s->input_log[src] : (uint8_t)0;
 
-    uint32_t buffer = GetDIBuffer(kbobj);
-    WriteDIBuffer(buffer, mask);
-
     if (s->input_model == TAS_INPUT_MODEL_HELD) {
-        if (!WithHeld([=](volatile uint8_t* held) { heldkeys::Write(held, mask); })) s->capture_ok = 0;
+        bool heldOk = false;
+        WritePlayInputs(kbobj, exe, mask, true, &heldOk);
+        if (!heldOk) s->capture_ok = 0;
     } else {
+        WritePlayInputs(kbobj, exe, mask, false, nullptr);
         uint8_t observed = 0;
         if (valid && src < TAS_MAX_TICKS &&
-            WithHeld([&](volatile uint8_t* held) { observed = heldkeys::MaskOf(held); })) {
+            WithHeld([&](volatile uint8_t* held) { observed = heldkeys::MaskOf(held); }, exe)) {
             g_observedHeld[src] = observed;
             g_observedSeen[src] = 1;
         }
@@ -584,27 +675,29 @@ static void PlayTick(TasSharedState* s, GameAddresses* addr, uint32_t kbobj) {
     g_prevMask = mask;
     g_ownedBits |= mask;
 
-    CapturePlayerCoords(s, pos, false);
+    StorePlayerCoords(s, pos, false, hasPos, rawPos);
 
-    s->playback_pos = pos + 1;
+    _ReadWriteBarrier();
+    *(volatile uint32_t*)&s->playback_pos = pos + 1;
 
     CompleteContinueSplice(s);
 }
 
-static void StepResultsTimer() {
+static void StepResultsTimer(uint32_t exe) {
     using GA = GameAddresses;
-    const uint32_t app = SafeRead32(ExeBase() + GA::APP_STATE_PTR_RVA);
-    const uint32_t game = SafeRead32(app + GA::APP_STRUCTURE_GAME_OFFSET);
-    if (!game || SafeRead32(game) != ExeBase() + GA::STRUCTURE_GAME_VTABLE_RVA) return;
-    uint8_t finished = 0;
-    const uint32_t race = SafeRead32(game + GA::GAME_RACE_STATE_OFFSET);
-    if (!SafeCopy(race + GA::RACE_STATE_FINISHED_OFFSET, &finished, 1) || !finished) return;
-    const uint32_t supreme = SafeRead32(app + GA::APP_SUPREME_OFFSET);
-    if (SafeRead32(supreme + GA::SUPREME_MODE_OVERRIDE_OFFSET) != 1 &&
-        SafeRead32(supreme + GA::SUPREME_MODE_OFFSET) == 1) {
-        return;
-    }
     __try {
+        const uint32_t app = *(uint32_t*)(uintptr_t)(exe + GA::APP_STATE_PTR_RVA);
+        if (app < 0x10000) return;
+        const uint32_t game = *(uint32_t*)(uintptr_t)(app + GA::APP_STRUCTURE_GAME_OFFSET);
+        if (game < 0x10000 || *(uint32_t*)(uintptr_t)game != exe + GA::STRUCTURE_GAME_VTABLE_RVA) return;
+        const uint32_t race = *(uint32_t*)(uintptr_t)(game + GA::GAME_RACE_STATE_OFFSET);
+        if (race < 0x10000 || !*(uint8_t*)(uintptr_t)(race + GA::RACE_STATE_FINISHED_OFFSET)) return;
+        const uint32_t supreme = *(uint32_t*)(uintptr_t)(app + GA::APP_SUPREME_OFFSET);
+        if (supreme < 0x10000) return;
+        if (*(uint32_t*)(uintptr_t)(supreme + GA::SUPREME_MODE_OVERRIDE_OFFSET) != 1 &&
+            *(uint32_t*)(uintptr_t)(supreme + GA::SUPREME_MODE_OFFSET) == 1) {
+            return;
+        }
         *(volatile float*)(uintptr_t)(game + GA::GAME_RESULTS_TIMER_OFFSET) += g_nativeTickAdvance;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -614,6 +707,7 @@ static void __declspec(noinline) CycleCave_Logic() {
     auto* s = g_cycleCaveState;
     auto* addr = g_cycleCaveAddr;
     if (!s || !addr) return;
+    const uint32_t exe = ExeBase();
 
     s->frame_count++;
     g_lastCycleMs = GetTickCount();
@@ -626,11 +720,19 @@ static void __declspec(noinline) CycleCave_Logic() {
         g_refreshStamps--;
         rider::Refresh(s);
         renderer::Refresh(s);
+        if (s->rider_character != TAS_CHARACTER_UNKNOWN &&
+            s->renderer_id != TAS_RENDERER_UNKNOWN &&
+            s->fpu_control_word != 0) {
+            g_refreshStamps = 0;
+        }
     }
 
-    PublishLivePosition(s);
+    uint32_t rawPos[3] = {};
+    const bool hasPos = s->player_ptr &&
+                        SafeCopy(s->player_ptr + GameAddresses::PLAYER_X, rawPos, sizeof rawPos);
+    PublishLivePosition(s, hasPos, rawPos);
 
-    StepResultsTimer();
+    StepResultsTimer(exe);
 
     g_execMode = MODE_OFF;
     g_execTick = 0xFFFFFFFFu;
@@ -647,15 +749,17 @@ static void __declspec(noinline) CycleCave_Logic() {
     if (s->mode == MODE_PLAY) CompleteContinueSplice(s);
 
     if (s->mode == MODE_REC) {
-        RecTick(s, addr, kbobj);
+        RecTick(s, addr, kbobj, exe, hasPos, rawPos);
     } else if (s->mode == MODE_PLAY) {
-        PlayTick(s, addr, kbobj);
+        PlayTick(s, addr, kbobj, exe, hasPos, rawPos);
     }
 }
 
 static void CycleCave_Callback(SafetyHookContext&) {
     if (auto* s = g_cycleCaveState) {
-        s->fpu_control_word = g_hookFpuControlWord;
+        if (s->fpu_control_word != g_hookFpuControlWord) {
+            s->fpu_control_word = g_hookFpuControlWord;
+        }
     }
     CycleCave_Logic();
 }

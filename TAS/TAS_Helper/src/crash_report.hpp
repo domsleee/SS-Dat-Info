@@ -26,21 +26,15 @@ public:
         : prevThreadCall_(g_threadGameCall), prevRecorded_(g_threadRecordedFault) {
         g_threadGameCall = call;
         g_threadRecordedFault = false;
-        if (auto* s = g_state) {
-            previous_ = s->game_call;
-            s->game_call = call;
-        }
     }
     ~ScopedGameCall() {
         g_threadGameCall = prevThreadCall_;
         g_threadRecordedFault = prevRecorded_;
-        if (auto* s = g_state) s->game_call = previous_;
     }
     ScopedGameCall(const ScopedGameCall&) = delete;
     ScopedGameCall& operator=(const ScopedGameCall&) = delete;
 
 private:
-    uint32_t previous_ = TAS_GAME_CALL_NONE;
     uint32_t prevThreadCall_ = TAS_GAME_CALL_NONE;
     bool prevRecorded_ = false;
 };
@@ -62,6 +56,8 @@ static bool Record(const EXCEPTION_RECORD* er, uint32_t call, bool fatal) {
         return false;
     }
     const uint32_t address = (uint32_t)(uintptr_t)er->ExceptionAddress;
+    InterlockedIncrement((volatile LONG*)&s->crash_seq);
+    MemoryBarrier();
     s->crash_pid = GetCurrentProcessId();
     s->crash_code = er->ExceptionCode;
     s->crash_address = address;
@@ -142,9 +138,9 @@ inline void Maintain() {
     if (now - g_lastRefreshMs >= 2000) {
         g_lastRefreshMs = now;
         RefreshModules();
+        LPTOP_LEVEL_EXCEPTION_FILTER current = SetUnhandledExceptionFilter(&OnUnhandledException);
+        if (current != &OnUnhandledException) g_previousFilter = current;
     }
-    LPTOP_LEVEL_EXCEPTION_FILTER current = SetUnhandledExceptionFilter(&OnUnhandledException);
-    if (current != &OnUnhandledException) g_previousFilter = current;
 }
 
 inline void MarkCleanExit() {
