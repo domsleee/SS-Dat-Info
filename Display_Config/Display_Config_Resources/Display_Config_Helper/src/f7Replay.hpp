@@ -16,12 +16,37 @@ namespace f7 {
     static void* g_handler = nullptr;
     static uint32_t g_handlerRoot = 0;
     static safetyhook::MidHook g_setControllerHook;
+    static safetyhook::MidHook g_exitHook;
 
     static uint32_t LevelRoot() {
         __try {
             return *(uint32_t*)((uint8_t*)g_module + 0x1D5450);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return 0;
+        }
+    }
+
+    enum class AiTextRelease {
+        None,
+        Released,
+        Faulted,
+    };
+
+    static AiTextRelease ReleaseAiText(void* supreme) {
+        constexpr size_t AI_CONTROLLER_OFFSET = 0x40;
+        constexpr size_t TEXT_OFFSET = 0x10;
+        using DeletingDestructor = void* (__fastcall*)(void*, void*, int);
+        __try {
+            auto controller = *(uint8_t**)((uint8_t*)supreme + AI_CONTROLLER_OFFSET);
+            if (!controller) return AiTextRelease::None;
+            auto slot = (void***)(controller + TEXT_OFFSET);
+            auto text = *slot;
+            if (!text) return AiTextRelease::None;
+            *slot = nullptr;
+            ((DeletingDestructor)((void**)*text)[0])(text, nullptr, 1);
+            return AiTextRelease::Released;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return AiTextRelease::Faulted;
         }
     }
 
@@ -39,6 +64,22 @@ namespace f7 {
                 g_handlerRoot = LevelRoot();
             });
         Log("DoCustomInput: Player_Handler::Set_Controller hook installed");
+
+        auto exitAddress = (void*)GetProcAddress(module, "?Exit@Supreme@Supreme_Snowboarding@Housemarque@@QAIXXZ");
+        if (!exitAddress) {
+            Log("DoCustomInput: Supreme::Exit not found - F7 can crash on game exit");
+            return;
+        }
+        g_exitHook = safetyhook::create_mid(exitAddress, [](safetyhook::Context& ctx) {
+            const AiTextRelease result = ReleaseAiText((void*)ctx.ecx);
+            if (result != AiTextRelease::None) {
+                Log(result == AiTextRelease::Released
+                        ? "Supreme::Exit: AI controller text released"
+                        : "Supreme::Exit: AI controller text unavailable or faulted");
+            }
+        });
+        Log(g_exitHook ? "DoCustomInput: Supreme::Exit hook installed"
+                       : "DoCustomInput: Supreme::Exit hook failed - F7 can crash on game exit");
     }
 
     // 1: guide/TOP5 or finished-run ghost exists; 0: empty; -1: unavailable.
