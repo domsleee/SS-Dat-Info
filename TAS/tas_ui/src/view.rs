@@ -339,8 +339,8 @@ impl TasApp {
                             };
                             theme::pill(ui, text, bg, fg, 11.0);
                         }
-                        if wide_enough {
-                            if let Some(ref p) = live_physics {
+                        if let Some(ref p) = live_physics {
+                            if wide_enough || loaded_physics.as_deref().is_some_and(|s| s != p) {
                                 ui.add_space(4.0);
                                 status::stamp_chip(
                                     ui,
@@ -348,9 +348,12 @@ impl TasApp {
                                     loaded_physics.as_deref(),
                                     "Renderer and x87 FPU precision control word",
                                     "Physics",
+                                    wide_enough,
                                 );
                             }
-                            if let Some(ref r) = live_rider {
+                        }
+                        if let Some(ref r) = live_rider {
+                            if wide_enough || loaded_rider.as_deref().is_some_and(|s| s != r) {
                                 ui.add_space(4.0);
                                 status::stamp_chip(
                                     ui,
@@ -358,6 +361,7 @@ impl TasApp {
                                     loaded_rider.as_deref(),
                                     "Selected character and board stance",
                                     "Rider",
+                                    wide_enough,
                                 );
                             }
                         }
@@ -775,16 +779,23 @@ impl TasApp {
                         let cycle_running = self.transport.is_running();
                         let catchup_active = self.transport.resume_speed.is_some();
 
+                        let aligned_bases = {
+                            let (pb, rb) = self.view.drift.tracker.window.bases();
+                            (rb > 0).then_some((pb as u32, rb as u32))
+                        };
+
                         let cmds = if let Some(ref mut shared) = self.conn.shared {
                             let state = shared.state();
                             let mode = state.mode_enum();
                             let recorded = state.recorded_count;
                             let current_tick = match mode {
-                                TasMode::Play => state.playback_pos.min(recorded),
+                                TasMode::Play => {
+                                    status::recorded_playback_tick(state, aligned_bases)
+                                }
                                 TasMode::Rec => recorded,
                                 TasMode::Off => {
-                                    if state.playback_pos > 0 && state.playback_pos <= recorded {
-                                        state.playback_pos
+                                    if state.playback_pos > 0 {
+                                        status::recorded_playback_tick(state, aligned_bases)
                                     } else {
                                         recorded
                                     }
@@ -847,6 +858,7 @@ impl TasApp {
                                     cont_catchup_speed: self.settings.cont_catchup_speed,
                                     cycle_status,
                                     finished_at_tick: self.session.finish.at_tick,
+                                    aligned_bases,
                                     compact,
                                 },
                             );

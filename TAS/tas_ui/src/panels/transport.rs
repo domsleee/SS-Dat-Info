@@ -152,8 +152,27 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
     let mut actions = Vec::new();
     let btn_h = if compact { 26.0 } else { 30.0 };
     let avail_w = ui.available_width();
-    let multi_row = avail_w < if show_inline_undo { 830.0 } else { 760.0 };
-    let narrow_row = avail_w < 460.0;
+    let show_nudges = !compact && !catchup_active && avail_w >= 815.0;
+    let from_w = if recorded == 0 {
+        0.0
+    } else if show_nudges {
+        270.0
+    } else {
+        155.0
+    };
+    let cont_w = if compact { 80.0 } else { 104.0 } + from_w;
+    let mode_w = if compact { 182.0 } else { 228.0 } + if show_inline_undo { 68.0 } else { 0.0 };
+    let short_catchup = catchup_active && avail_w < 365.0;
+    let catchup_pill_w = if !catchup_active {
+        0.0
+    } else if short_catchup {
+        104.0
+    } else {
+        172.0
+    };
+    let speed_w = 165.0 + catchup_pill_w;
+    let multi_row = avail_w < cont_w + mode_w + speed_w + 36.0;
+    let narrow_row = avail_w < mode_w + speed_w + 24.0;
     let is_off = mode == TasMode::Off;
     let is_rec = mode == TasMode::Rec;
     let is_play = mode == TasMode::Play;
@@ -276,7 +295,7 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
                                 .monospace(),
                         );
 
-                        if !compact && avail_w >= 820.0 {
+                        if show_nudges {
                             for (label, delta) in [("-10", -10i32), ("-1", -1), ("+1", 1), ("+10", 10)]
                             {
                                 if ui
@@ -401,13 +420,12 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
 
     let mut render_speed_group = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
         if catchup_active {
-            theme::pill(
-                ui,
-                format!("×{} catch-up · resume:", cont_catchup_speed),
-                theme::CHIP_AMBER_BG,
-                theme::CHIP_AMBER_FG,
-                11.0,
-            );
+            let text = if short_catchup {
+                format!("×{} resume:", cont_catchup_speed)
+            } else {
+                format!("×{} catch-up · resume:", cont_catchup_speed)
+            };
+            theme::pill(ui, text, theme::CHIP_AMBER_BG, theme::CHIP_AMBER_FG, 11.0);
         }
 
         let selected = if catchup_active {
@@ -458,18 +476,18 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
             });
     };
 
-    if !multi_row {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            render_cont_group(ui, &mut actions);
-            vertical_rule(ui, btn_h - 6.0);
-            render_transport_buttons(ui, &mut actions);
-            vertical_rule(ui, btn_h - 6.0);
-            render_speed_group(ui, &mut actions);
-        });
-    } else if !narrow_row {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = if narrow_row { 5.0 } else { 6.0 };
+        if !multi_row {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                render_cont_group(ui, &mut actions);
+                vertical_rule(ui, btn_h - 6.0);
+                render_transport_buttons(ui, &mut actions);
+                vertical_rule(ui, btn_h - 6.0);
+                render_speed_group(ui, &mut actions);
+            });
+        } else if !narrow_row {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 render_cont_group(ui, &mut actions);
@@ -480,10 +498,7 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
                 vertical_rule(ui, btn_h - 6.0);
                 render_speed_group(ui, &mut actions);
             });
-        });
-    } else {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 5.0;
+        } else {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 render_cont_group(ui, &mut actions);
@@ -496,8 +511,8 @@ pub fn show(ui: &mut egui::Ui, props: TransportProps<'_>) -> Vec<Action> {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 render_speed_group(ui, &mut actions);
             });
-        });
-    }
+        }
+    });
 
     actions
 }
@@ -599,5 +614,65 @@ mod tests {
         text = " 9000 ".into();
         assert_eq!(resolve_continue_frame(&mut text, &mut from, 4696), Ok(4696));
         assert_eq!((text.as_str(), from), ("4696", 4696));
+    }
+
+    #[test]
+    fn catchup_speed_controls_stay_within_width_at_supported_sizes() {
+        use super::{show, TransportProps};
+        use crate::recording::RecordingHistory;
+        use eframe::egui;
+        use tas_shared::TasMode;
+
+        for (width, compact) in [(465.0_f32, true), (765.0_f32, false), (856.0_f32, false)] {
+            let ctx = egui::Context::default();
+            let history = RecordingHistory::new(8);
+            let mut from = 2200;
+            let mut from_text = "2200".to_string();
+            let mut speed = 1.0_f32;
+            let mut used_max_x = 0.0_f32;
+            let mut avail_max_x = 0.0_f32;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::none())
+                        .show(ctx, |ui| {
+                            avail_max_x = ui.max_rect().right();
+                            let _ = show(
+                                ui,
+                                TransportProps {
+                                    mode: TasMode::Play,
+                                    recorded: 4696,
+                                    current_tick: 1200,
+                                    timer_anchor: 300,
+                                    continue_from: &mut from,
+                                    continue_from_text: &mut from_text,
+                                    playback_speed: &mut speed,
+                                    cont_catchup_speed: 256.0,
+                                    history: &history,
+                                    catchup_active: true,
+                                    cycle_running: true,
+                                    resume_speed: 1.0,
+                                    arming_allowed: true,
+                                    show_inline_undo: false,
+                                    allow_undo_step: true,
+                                    compact,
+                                },
+                            );
+                            used_max_x = ui.min_rect().right();
+                        });
+                },
+            );
+            assert!(
+                used_max_x <= avail_max_x + 1.0,
+                "width {width} overflowed: used {used_max_x} > avail {avail_max_x}"
+            );
+        }
     }
 }

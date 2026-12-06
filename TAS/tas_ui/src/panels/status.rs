@@ -9,7 +9,27 @@ pub struct StatusProps<'a> {
     pub cont_catchup_speed: f32,
     pub cycle_status: Option<&'a str>,
     pub finished_at_tick: Option<u32>,
+    pub aligned_bases: Option<(u32, u32)>,
     pub compact: bool,
+}
+
+pub fn recorded_playback_tick(state: &TasSharedState, aligned_bases: Option<(u32, u32)>) -> u32 {
+    let pos = state.playback_pos;
+    let total = state.recorded_count;
+    let (live_gate, rec_gate) = if state.gate_align_rec > 0 {
+        (state.gate_index, state.gate_align_rec)
+    } else if let Some((pb, rb)) = aligned_bases.filter(|&(_, rb)| rb > 0) {
+        (pb, rb)
+    } else {
+        (0, 0)
+    };
+    if rec_gate == 0 {
+        return pos.min(total);
+    }
+    if live_gate == 0 {
+        return pos.min(rec_gate).min(total);
+    }
+    (rec_gate as i64 + (pos as i64 - live_gate as i64)).clamp(0, total as i64) as u32
 }
 
 pub struct DriftBannerInfo {
@@ -35,13 +55,22 @@ pub fn level_name_from_id(id: u32) -> Option<&'static str> {
     NAMES.get(id as usize).copied()
 }
 
-pub fn stamp_chip(ui: &mut egui::Ui, live: &str, loaded: Option<&str>, hover: &str, kind: &str) {
-    ui.label(
-        egui::RichText::new(live)
-            .color(theme::TEXT_SECONDARY)
-            .size(11.5),
-    )
-    .on_hover_text(hover);
+pub fn stamp_chip(
+    ui: &mut egui::Ui,
+    live: &str,
+    loaded: Option<&str>,
+    hover: &str,
+    kind: &str,
+    show_live_label: bool,
+) {
+    if show_live_label {
+        ui.label(
+            egui::RichText::new(live)
+                .color(theme::TEXT_SECONDARY)
+                .size(11.5),
+        )
+        .on_hover_text(hover);
+    }
     if loaded.is_some_and(|stamp| stamp != live) {
         theme::pill(
             ui,
@@ -118,29 +147,40 @@ fn mode_badge_and_note<'a>(
     }
 }
 
-fn progress_fraction(mode: TasMode, state: &TasSharedState, catchup_active: bool) -> f32 {
+fn progress_fraction(
+    mode: TasMode,
+    state: &TasSharedState,
+    catchup_active: bool,
+    aligned_bases: Option<(u32, u32)>,
+) -> f32 {
+    let rec_tick = recorded_playback_tick(state, aligned_bases);
     if catchup_active && state.continue_from_frame > 0 {
-        return (state.playback_pos as f32 / state.continue_from_frame as f32).clamp(0.0, 1.0);
+        return (rec_tick as f32 / state.continue_from_frame as f32).clamp(0.0, 1.0);
     }
     match mode {
         TasMode::Play if state.recorded_count > 0 => {
-            (state.playback_pos as f32 / state.recorded_count as f32).clamp(0.0, 1.0)
+            (rec_tick as f32 / state.recorded_count as f32).clamp(0.0, 1.0)
         }
         TasMode::Rec => 1.0,
         _ => 0.0,
     }
 }
 
-fn tick_summary(mode: TasMode, state: &TasSharedState, catchup_active: bool) -> String {
-    let play_pos = state.playback_pos;
+fn tick_summary(
+    mode: TasMode,
+    state: &TasSharedState,
+    catchup_active: bool,
+    aligned_bases: Option<(u32, u32)>,
+) -> String {
+    let rec_tick = recorded_playback_tick(state, aligned_bases);
     let rec_count = state.recorded_count;
     if catchup_active && state.continue_from_frame > 0 {
-        return format!("{} / {}t", play_pos, state.continue_from_frame);
+        return format!("{} / {}t", rec_tick, state.continue_from_frame);
     }
     match mode {
         TasMode::Play if rec_count > 0 => {
-            let pct = (play_pos as f64 / rec_count as f64 * 100.0).min(100.0);
-            format!("{play_pos} / {rec_count} · {pct:.0}%")
+            let pct = (rec_tick as f64 / rec_count as f64 * 100.0).min(100.0);
+            format!("{rec_tick} / {rec_count} · {pct:.0}%")
         }
         TasMode::Rec => format!("{rec_count}t · rec"),
         _ if rec_count > 0 => format!("{rec_count} ticks"),
@@ -186,8 +226,8 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
     let race_clock = tas_shared::race_clock::race_clock(state);
     let race_cs = tas_shared::race_clock::hud_time_cs(state).unwrap_or(u32::MAX);
     let hud_clock = format_hud_clock(race_cs);
-    let clock_text = hud_clock.as_deref().unwrap_or("0:00.00");
-    let clock_color = if props.finished_at_tick.is_some() {
+    let clock_text = hud_clock.as_deref().unwrap_or("--:--.--");
+    let clock_color = if hud_clock.is_some() && props.finished_at_tick.is_some() {
         theme::ACCENT_GOLD
     } else if hud_clock.is_some() {
         theme::TEXT_PRIMARY
@@ -200,8 +240,8 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
             .map_or(String::new(), |ticks| format!(" ({ticks} race ticks)"));
         format!("Race time from the game's own HUD clock{suffix}")
     };
-    let frac = progress_fraction(mode, state, props.catchup_active);
-    let ticks_text = tick_summary(mode, state, props.catchup_active);
+    let frac = progress_fraction(mode, state, props.catchup_active, props.aligned_bases);
+    let ticks_text = tick_summary(mode, state, props.catchup_active, props.aligned_bases);
 
     if props.compact || ui.available_width() < 700.0 {
         theme::compact_card_frame().show(ui, |ui| {
@@ -209,6 +249,14 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
                 theme::pill(ui, mode_label, mode_color, theme::TEXT_ON_ACCENT, 10.5);
+                if props.cycle_status.is_some() || props.catchup_active {
+                    let (bg, fg) = if props.catchup_active {
+                        (theme::CHIP_BLUE_BG, theme::CHIP_BLUE_FG)
+                    } else {
+                        (theme::CHIP_AMBER_BG, theme::CHIP_AMBER_FG)
+                    };
+                    theme::pill(ui, &mode_note, bg, fg, 10.5);
+                }
                 ui.label(
                     egui::RichText::new(clock_text)
                         .monospace()
@@ -436,4 +484,86 @@ pub fn drift_banner(ui: &mut egui::Ui, info: Option<&DriftBannerInfo>) -> bool {
         });
     ui.add_space(4.0);
     dismissed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tas_shared::{zeroed_boxed, TasMode};
+
+    #[test]
+    fn gate_aligned_recorded_tick_drives_now_and_catchup_progress() {
+        let mut state = zeroed_boxed();
+        state.mode = TasMode::Play as u32;
+        state.recorded_count = 1000;
+        state.gate_align_rec = 300;
+        state.gate_index = 330;
+        state.continue_from_frame = 520;
+        state.playback_pos = 520;
+
+        assert_eq!(recorded_playback_tick(&state, None), 490);
+        let frac = progress_fraction(TasMode::Play, &state, true, None);
+        assert!(frac < 0.96, "expected 490/520, got {frac}");
+
+        state.playback_pos = 550;
+        assert_eq!(recorded_playback_tick(&state, None), 520);
+        assert!((progress_fraction(TasMode::Play, &state, true, None) - 1.0).abs() < 0.001);
+
+        state.gate_index = 0;
+        state.playback_pos = 340;
+        assert_eq!(recorded_playback_tick(&state, None), 300);
+    }
+
+    #[test]
+    fn unavailable_hud_clock_never_renders_as_gold_finish_time() {
+        let ctx = egui::Context::default();
+        let mut state = zeroed_boxed();
+        state.race_clock_bits = u32::MAX;
+        let props = StatusProps {
+            in_game: false,
+            catchup_active: false,
+            cont_catchup_speed: 256.0,
+            cycle_status: Some("Restarting…"),
+            finished_at_tick: Some(4600),
+            aligned_bases: None,
+            compact: true,
+        };
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    status_card(ui, &state, &props);
+                });
+            },
+        );
+        let texts: Vec<(String, egui::Color32)> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    t.override_text_color.unwrap_or_default(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("--:--.--")),
+            "expected placeholder clock when HUD feed unavailable: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|(t, _)| t.contains("0:00.00")),
+            "unavailable HUD clock must not show 0:00.00: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("Restarting")),
+            "compact status must surface cycle_status: {texts:?}"
+        );
+    }
 }

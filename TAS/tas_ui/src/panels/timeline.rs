@@ -501,8 +501,9 @@ pub fn show(
         let rows_top = rect.top() + RULER_HEIGHT;
         let rows_bottom = rows_top + row_h * num_rows as f32;
 
-        if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
-            if rect.contains(p) && edit.drag.is_none() {
+        let visible_rect = rect.intersect(ui.clip_rect());
+        if edit.drag.is_none() && ui.rect_contains_pointer(visible_rect) {
+            if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
                 let (scroll, shift) = ui.input(|i| (i.raw_scroll_delta, i.modifiers.shift));
                 let pan_px = if scroll.x.abs() > 0.0 {
                     scroll.x
@@ -511,22 +512,34 @@ pub fn show(
                 } else {
                     0.0
                 };
+                let mut wheel_handled = false;
                 if pan_px.abs() > 0.0 {
                     let dt = (-pan_px / bar_width * view.span().max(1) as f32).round() as i64;
                     if dt != 0 {
                         view.pan(dt, total);
                     }
+                    wheel_handled = true;
                 } else if scroll.y.abs() > 0.0 {
                     let frac = ((p.x - bar_left) / bar_width).clamp(0.0, 1.0);
                     let cursor_tick = view.start as f32 + frac * view.span().max(1) as f32;
                     let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
                     view.zoom_at(cursor_tick, factor, total);
+                    wheel_handled = true;
+                }
+                if wheel_handled {
+                    ui.ctx().input_mut(|i| {
+                        i.raw_scroll_delta = egui::Vec2::ZERO;
+                        i.smooth_scroll_delta = egui::Vec2::ZERO;
+                    });
                 }
             }
         }
         if edit.drag.is_none() {
             let middle_pan_dx = ui.input(|i| {
-                let started_here = i.pointer.press_origin().is_some_and(|p| rect.contains(p));
+                let started_here = i
+                    .pointer
+                    .press_origin()
+                    .is_some_and(|p| visible_rect.contains(p));
                 if i.pointer.button_down(egui::PointerButton::Middle) && started_here {
                     i.pointer.delta().x
                 } else {
@@ -609,8 +622,8 @@ pub fn show(
         if tick_i < vs as i64 {
             tick_i += step as i64;
         }
-        let continue_tick = (*continue_from).min(total.saturating_sub(1));
-        let cont_badge_rect = if continue_tick >= vs && continue_tick < ve {
+        let continue_tick = (*continue_from).min(total);
+        let cont_badge_rect = if continue_tick >= vs && continue_tick <= ve {
             let px = to_px(continue_tick);
             let badge_w = 34.0;
             let bx0 = (px - badge_w * 0.5)
@@ -902,8 +915,9 @@ pub fn show(
             );
         }
 
-        if let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos()) {
-            if lanes.contains(hover_pos) {
+        let visible_lanes = lanes.intersect(ui.clip_rect());
+        if ui.rect_contains_pointer(visible_lanes) {
+            if let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos()) {
                 if let Some(hover_tick) = lane_tick(hover_pos, lanes, view.start, span_f) {
                     let hx = hover_pos.x.clamp(bar_left, bar_right);
                     painter.line_segment(
@@ -1185,8 +1199,8 @@ fn brush(
     let inner_right = inner_left + inner_w;
     let ppt = inner_w / total as f32;
 
-    if continue_tick < total {
-        let cx = inner_left + continue_tick as f32 * ppt;
+    if continue_tick <= total {
+        let cx = (inner_left + continue_tick as f32 * ppt).clamp(inner_left, inner_right);
         painter.line_segment(
             [
                 egui::pos2(cx, brush_rect.top() + 2.0),
@@ -1830,5 +1844,120 @@ mod tests {
         assert!(a.events.is_none() && b.events.is_none() && c.events.is_none());
         assert_eq!(h.from, 0);
         assert!(h.view.start < 100, "middle drag should pan left");
+    }
+
+    #[test]
+    fn wheel_zoom_consumes_scroll_and_respects_clip_rect() {
+        let ctx = egui::Context::default();
+        let mut state = zeroed_boxed();
+        state.recorded_count = 1000;
+        state.input_log[100..300].fill(1);
+        let mut view = TimelineView::chosen(0, 1000);
+        let mut edit = TimelineEdit::default();
+        let mut from = 0;
+        let mut run = |events: Vec<egui::Event>| -> (f32, u32) {
+            let mut scroll_y = 0.0;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 260.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::TopBottomPanel::bottom("bottom_panel")
+                        .exact_height(140.0)
+                        .show(ctx, |ui| {
+                            ui.label("Log");
+                        });
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let out =
+                            egui::ScrollArea::vertical()
+                                .id_salt("wrap_scroll")
+                                .show(ui, |ui| {
+                                    let _ = show(
+                                        ui,
+                                        &state,
+                                        None,
+                                        &mut view,
+                                        &mut from,
+                                        &mut edit,
+                                        &TimelineProps::default(),
+                                    );
+                                    ui.add_space(400.0);
+                                });
+                        scroll_y = out.state.offset.y;
+                    });
+                },
+            );
+            (scroll_y, view.span())
+        };
+        run(vec![]);
+
+        let over_bottom = egui::pos2(300.0, 200.0);
+        let (_, span_bottom) = run(vec![
+            egui::Event::PointerMoved(over_bottom),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 40.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(
+            span_bottom, 1000,
+            "wheel over bottom Log panel must not zoom clipped timeline"
+        );
+
+        let over_timeline = egui::pos2(300.0, 80.0);
+        let (offset_y, span_out) = run(vec![
+            egui::Event::PointerMoved(over_timeline),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -40.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert!(offset_y.abs() < 0.01, "zooming must not scroll parent page");
+        assert!(span_out <= 1000);
+        let (offset_y, span_in) = run(vec![
+            egui::Event::PointerMoved(over_timeline),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 40.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert!(span_in < 1000, "wheel over visible timeline must zoom");
+        assert!(
+            offset_y.abs() < 0.01,
+            "zooming over timeline must not scroll wrapping ScrollArea (got {offset_y})"
+        );
+    }
+
+    #[test]
+    fn end_of_take_cont_marker_has_no_post_splice_shading() {
+        let mut h = Harness::new();
+        h.from = h.state.recorded_count;
+        h.frame(vec![]);
+        let (_, output) = h.frame(vec![]);
+        let shade = egui::Color32::from_rgba_unmultiplied(76, 141, 246, 13);
+        let shaded = output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::epaint::Shape::Rect(r) if r.fill == shade));
+        assert!(
+            !shaded,
+            "continue_from == recorded_count must not shade the last tick as post-splice"
+        );
+        let cont_badge = output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::epaint::Shape::Text(t) if t.galley.text() == "CONT"));
+        assert!(
+            cont_badge,
+            "continue_from == recorded_count must still show CONT badge"
+        );
     }
 }
