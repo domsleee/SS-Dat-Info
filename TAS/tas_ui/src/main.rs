@@ -30,6 +30,23 @@ use eframe::egui;
 
 use app::TasApp;
 
+fn preferred_wgpu_backends() -> eframe::egui_wgpu::wgpu::Backends {
+    if let Some(env) = eframe::egui_wgpu::wgpu::util::backend_bits_from_env() {
+        return env;
+    }
+    let dx12 = eframe::egui_wgpu::wgpu::Backends::DX12;
+    let instance =
+        eframe::egui_wgpu::wgpu::Instance::new(eframe::egui_wgpu::wgpu::InstanceDescriptor {
+            backends: dx12,
+            ..Default::default()
+        });
+    if instance.enumerate_adapters(dx12).is_empty() {
+        eframe::egui_wgpu::wgpu::Backends::PRIMARY | eframe::egui_wgpu::wgpu::Backends::GL
+    } else {
+        dx12
+    }
+}
+
 fn main() -> eframe::Result {
     if std::env::var_os("SSB_INTERFACE_E2E_RECORDING").is_some()
         && std::env::var_os("SSB_INTERFACE_DATA_DIR").is_none()
@@ -46,6 +63,12 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         vsync: false,
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            supported_backends: preferred_wgpu_backends(),
+            present_mode: eframe::egui_wgpu::wgpu::PresentMode::AutoNoVsync,
+            desired_maximum_frame_latency: Some(1),
+            ..Default::default()
+        },
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 700.0])
             .with_min_inner_size([720.0, 460.0]),
@@ -58,7 +81,9 @@ fn main() -> eframe::Result {
             theme::apply_visuals(&cc.egui_ctx);
             if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(cc) {
                 if let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() {
-                    win32::set_dark_title_bar(h.hwnd.get() as *mut std::ffi::c_void);
+                    let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
+                    win32::set_dark_title_bar(hwnd);
+                    win32::install_drag_subclass(hwnd);
                 }
             }
             let wakeup_ctx = cc.egui_ctx.clone();

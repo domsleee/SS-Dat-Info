@@ -996,7 +996,7 @@ impl TasApp {
 
     pub(crate) fn schedule_repaint(&self, ctx: &egui::Context) {
         if self.transport.is_running() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(4));
+            ctx.request_repaint_after(self.transport.cycle_poll_delay());
             return;
         }
         let mode_active = self

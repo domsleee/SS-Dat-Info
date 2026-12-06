@@ -128,7 +128,9 @@ impl TasApp {
         );
         match event {
             None | Some(CycleEvent::Done) | Some(CycleEvent::Lost) => {}
-            Some(CycleEvent::Yielded) => ctx.request_repaint(),
+            Some(CycleEvent::Yielded) => {
+                ctx.request_repaint_after(self.transport.cycle_poll_delay())
+            }
             Some(CycleEvent::Stalled) => {
                 if let Some(shared) = self.conn.shared.as_mut() {
                     shared.send_command(TasCommand::Stop);

@@ -1,5 +1,33 @@
+#include <cmath>
+#include <limits>
 #include "../gate_alignment.hpp"
 #include "check.hpp"
+
+static double SimulateCatchupSeconds(uint32_t target_ticks, float speed, double frame_dt, int32_t cap,
+                                     bool& clock_never_overran) {
+    double now = 0.0;
+    double c1 = 0.0;
+    uint32_t ticks = 0;
+    clock_never_overran = true;
+    const double tick_advance = 0.01 / static_cast<double>(speed);
+    for (int frame = 0; frame < 100000 && ticks < target_ticks; ++frame) {
+        now += frame_dt;
+        int32_t realTick = static_cast<int32_t>(std::floor((now - c1) * 100.0));
+        int32_t scaled = ScaleFastForwardTicks(realTick, speed, cap);
+        if (scaled > 0) {
+            uint32_t remaining = target_ticks - ticks;
+            if (static_cast<uint32_t>(scaled) > remaining) {
+                scaled = static_cast<int32_t>(remaining);
+            }
+            ticks += static_cast<uint32_t>(scaled);
+            c1 += static_cast<double>(scaled) * tick_advance;
+            if (c1 > now + 1e-9) {
+                clock_never_overran = false;
+            }
+        }
+    }
+    return now;
+}
 
 int main() {
     std::printf("gate_alignment tests:\n");
@@ -60,6 +88,39 @@ int main() {
           "predicted_gate_before_recording_start_is_no_input");
     check(GateAlignedInputSource(295, 298, 299, 500) == 296, "no_hold_window_before_the_gate");
     check(GateAlignedSplicePos(500, 287, 299) == 488, "splice_follows_the_predicted_gate");
+
+    check(ScaleFastForwardTicks(0, 256.0f, 512) == 0, "scale_zero_ticks_stays_zero");
+    check(ScaleFastForwardTicks(-1, 256.0f, 512) == -1, "scale_negative_ticks_unchanged");
+    check(ScaleFastForwardTicks(1, 1.0f, 512) == 1, "scale_1x_unchanged");
+    check(ScaleFastForwardTicks(1, 0.5f, 512) == 1, "scale_slowmo_unchanged");
+    check(ScaleFastForwardTicks(1, 0.0f, 512) == 1, "scale_zero_speed_unchanged");
+    check(ScaleFastForwardTicks(1, -4.0f, 512) == 1, "scale_negative_speed_unchanged");
+    check(ScaleFastForwardTicks(1, std::numeric_limits<float>::quiet_NaN(), 512) == 1,
+          "scale_nan_speed_unchanged");
+    check(ScaleFastForwardTicks(1, std::numeric_limits<float>::infinity(), 512) == 1,
+          "scale_inf_speed_unchanged");
+    check(ScaleFastForwardTicks(1, 20000.0f, 512) == 1, "scale_absurd_speed_unchanged");
+    check(ScaleFastForwardTicks(1, 256.0f, 0) == 1, "scale_nonpositive_cap_unchanged");
+    check(ScaleFastForwardTicks(1, 2.0f, 512) == 2, "scale_2x_single_tick");
+    check(ScaleFastForwardTicks(2, 2.0f, 512) == 4, "scale_2x_double_tick");
+    check(ScaleFastForwardTicks(1, 64.0f, 512) == 64, "scale_64x_first_frame_full_speed");
+    check(ScaleFastForwardTicks(1, 256.0f, 512) == 256, "scale_256x_first_frame_full_speed");
+    check(ScaleFastForwardTicks(2, 256.0f, 512) == 512, "scale_256x_caps_at_512");
+    check(ScaleFastForwardTicks(1, 512.0f, 512) == 512, "scale_512x_caps_at_512");
+    check(ScaleFastForwardTicks(1, 1024.0f, 512) == 512, "scale_1024x_caps_at_512");
+    check(ScaleFastForwardTicks(600, 2.0f, 512) == 512, "scale_input_above_cap_clamps");
+
+    bool ok_60hz = false;
+    double t_256_60hz = SimulateCatchupSeconds(2619, 256.0f, 1.0 / 60.0, 512, ok_60hz);
+    check(ok_60hz && t_256_60hz < 0.15, "catchup_256x_60hz_eliminates_quadratic_ramp");
+
+    bool ok_165hz = false;
+    double t_256_165hz = SimulateCatchupSeconds(2619, 256.0f, 1.0 / 165.0, 512, ok_165hz);
+    check(ok_165hz && t_256_165hz < 0.15, "catchup_256x_165hz_eliminates_quadratic_ramp");
+
+    bool ok_2x = false;
+    double t_2x = SimulateCatchupSeconds(600, 2.0f, 1.0 / 60.0, 512, ok_2x);
+    check(ok_2x && t_2x > 2.95 && t_2x < 3.05, "play_2x_keeps_exact_pacing_without_overrun");
 
     return FinishTests();
 }

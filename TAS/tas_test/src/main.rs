@@ -210,7 +210,7 @@ const MODES: &[Mode] = &[
     Mode {
         name: "catchup-speed",
         usage: "",
-        summary: "Median time-to-splice at 64x versus 1x stays above the required ratio",
+        summary: "Median time-to-splice and phase breakdown at 1x, 64x and 256x with bit-exact coords",
         run: |args| no_args(args) && catchup_speed::run(),
     },
     Mode {

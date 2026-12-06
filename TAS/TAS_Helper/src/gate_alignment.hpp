@@ -55,3 +55,17 @@ inline uint32_t GateAlignedInputSource(uint32_t pos, uint32_t live_gate,
                ? GATE_ALIGN_INVALID_SOURCE
                : static_cast<uint32_t>(src);
 }
+
+inline int32_t ScaleFastForwardTicks(int32_t realTick, float playback_speed, int32_t cap) {
+    if (realTick <= 0 || cap <= 0 || !(playback_speed > 1.0f && playback_speed <= 10000.0f)) {
+        return realTick;
+    }
+    if (realTick >= cap) {
+        return cap;
+    }
+    const double scaled = static_cast<double>(realTick) * static_cast<double>(playback_speed);
+    if (scaled >= static_cast<double>(cap)) {
+        return cap;
+    }
+    return static_cast<int32_t>(scaled);
+}

@@ -13,20 +13,36 @@ const TRIALS: u32 = 3;
 const SPLICE_TIMEOUT_SECS: u64 = 120;
 const SLOW_SPEED: f32 = 1.0;
 const FAST_SPEED: f32 = 64.0;
-const CATCHUP_MIN_RATIO: f64 = 8.0;
+const TURBO_SPEED: f32 = 256.0;
+const FAST_MIN_RATIO: f64 = 20.0;
+const TURBO_MIN_RATIO: f64 = 40.0;
+const TURBO_OVER_FAST_MAX_RATIO: f64 = 0.65;
 
-fn time_to_splice(client: &mut tas_shared::TasSharedMemoryClient) -> Option<(f64, [f32; 3])> {
+struct TrialSample {
+    restart_secs: f64,
+    arm_secs: f64,
+    catchup_secs: f64,
+    frames: u32,
+    end_coord: [f32; 3],
+}
+
+fn time_to_splice(
+    client: &mut tas_shared::TasSharedMemoryClient,
+    restart_secs: f64,
+) -> Option<TrialSample> {
     client.state_mut().playback_pos = 0;
-    let start = Instant::now();
+    let arm_start = Instant::now();
     client.send_command(TasCommand::ArmContinue);
 
-    let mode_wait = Instant::now();
     while client.mode_volatile() != TasMode::Play as u32 {
-        if mode_wait.elapsed() > Duration::from_secs(2) {
+        if arm_start.elapsed() > Duration::from_secs(2) {
             return None;
         }
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(1));
     }
+    let arm_secs = arm_start.elapsed().as_secs_f64();
+    let catchup_start = Instant::now();
+    let frame_start = client.frame_count_volatile();
 
     let mut highest: u32 = 0;
     loop {
@@ -35,26 +51,40 @@ fn time_to_splice(client: &mut tas_shared::TasSharedMemoryClient) -> Option<(f64
             highest = pos;
         }
         if highest >= VERIFY_FRAMES {
-            let wall = start.elapsed().as_secs_f64();
-            let end = client.state().play_coords[(VERIFY_FRAMES - 1) as usize];
-            return Some((wall, end));
+            let catchup_secs = catchup_start.elapsed().as_secs_f64();
+            let frames = client
+                .frame_count_volatile()
+                .saturating_sub(frame_start)
+                .max(1);
+            let end_coord = client.state().play_coords[(VERIFY_FRAMES - 1) as usize];
+            return Some(TrialSample {
+                restart_secs,
+                arm_secs,
+                catchup_secs,
+                frames,
+                end_coord,
+            });
         }
         let mode = client.mode_volatile();
         if mode == TasMode::Rec as u32 || mode == TasMode::Off as u32 {
             return None;
         }
-        if start.elapsed() > Duration::from_secs(SPLICE_TIMEOUT_SECS) {
+        if catchup_start.elapsed() > Duration::from_secs(SPLICE_TIMEOUT_SECS) {
             return None;
         }
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(1));
     }
 }
 
 struct SpeedTiming {
     speed: f32,
-    median_secs: f64,
+    median_catchup_secs: f64,
+    median_restart_secs: f64,
+    median_arm_secs: f64,
+    median_total_secs: f64,
+    median_frames: f64,
     samples: usize,
-    end_coord: Option<[f32; 3]>,
+    end_coords: Vec<[f32; 3]>,
 }
 
 fn measure_speed(
@@ -63,31 +93,48 @@ fn measure_speed(
     speed: f32,
 ) -> SpeedTiming {
     println!("\n  --- {speed:.0}× ---");
-    let mut samples: Vec<f64> = Vec::with_capacity(TRIALS as usize);
-    let mut end_coord = None;
+    let mut catchup_samples = Vec::with_capacity(TRIALS as usize);
+    let mut restart_samples = Vec::with_capacity(TRIALS as usize);
+    let mut arm_samples = Vec::with_capacity(TRIALS as usize);
+    let mut total_samples = Vec::with_capacity(TRIALS as usize);
+    let mut frame_samples = Vec::with_capacity(TRIALS as usize);
+    let mut end_coords = Vec::with_capacity(TRIALS as usize);
     for t in 0..TRIALS {
         client.state_mut().playback_speed = speed;
         replay::write_to_shared(client, rec);
+        let restart_start = Instant::now();
         if !harness::restart_inprocess(client) {
             println!("    trial {}: restart timed out — skipped", t + 1);
             harness::stop(client);
             thread::sleep(Duration::from_millis(200));
             continue;
         }
+        let restart_secs = restart_start.elapsed().as_secs_f64();
         client.state_mut().continue_from_frame = SPLICE_FRAME;
         client.state_mut().playback_speed = speed;
-        match time_to_splice(client) {
-            Some((w, end)) => {
+        match time_to_splice(client, restart_secs) {
+            Some(sample) => {
+                let total = sample.restart_secs + sample.arm_secs + sample.catchup_secs;
+                let tpf = VERIFY_FRAMES as f64 / sample.frames as f64;
                 println!(
-                    "    trial {}: {:.3}s  end=({:.3},{:.3},{:.3})",
+                    "    trial {}: catchup={:.3}s (restart={:.0}ms arm={:.0}ms total={:.3}s) frames={} ({:.1} ticks/frame) end=({:.3},{:.3},{:.3})",
                     t + 1,
-                    w,
-                    end[0],
-                    end[1],
-                    end[2]
+                    sample.catchup_secs,
+                    sample.restart_secs * 1000.0,
+                    sample.arm_secs * 1000.0,
+                    total,
+                    sample.frames,
+                    tpf,
+                    sample.end_coord[0],
+                    sample.end_coord[1],
+                    sample.end_coord[2],
                 );
-                samples.push(w);
-                end_coord = Some(end);
+                catchup_samples.push(sample.catchup_secs);
+                restart_samples.push(sample.restart_secs);
+                arm_samples.push(sample.arm_secs);
+                total_samples.push(total);
+                frame_samples.push(sample.frames as f64);
+                end_coords.push(sample.end_coord);
             }
             None => println!(
                 "    trial {}: did not reach splice frame {}",
@@ -98,25 +145,132 @@ fn measure_speed(
         harness::stop(client);
         thread::sleep(Duration::from_millis(200));
     }
-    let median_secs =
-        crate::timing::complete_median(&mut samples, TRIALS as usize).unwrap_or(f64::NAN);
+    let samples = catchup_samples.len();
+    let median_catchup_secs =
+        crate::timing::complete_median(&mut catchup_samples, TRIALS as usize).unwrap_or(f64::NAN);
+    let median_restart_secs =
+        crate::timing::complete_median(&mut restart_samples, TRIALS as usize).unwrap_or(f64::NAN);
+    let median_arm_secs =
+        crate::timing::complete_median(&mut arm_samples, TRIALS as usize).unwrap_or(f64::NAN);
+    let median_total_secs =
+        crate::timing::complete_median(&mut total_samples, TRIALS as usize).unwrap_or(f64::NAN);
+    let median_frames =
+        crate::timing::complete_median(&mut frame_samples, TRIALS as usize).unwrap_or(f64::NAN);
     println!(
-        "    median = {:.3}s  ({} samples)",
-        median_secs,
-        samples.len()
+        "    median: catchup={:.3}s restart={:.0}ms arm={:.0}ms total={:.3}s frames={:.0} ({} samples)",
+        median_catchup_secs,
+        median_restart_secs * 1000.0,
+        median_arm_secs * 1000.0,
+        median_total_secs,
+        median_frames,
+        samples
     );
     SpeedTiming {
         speed,
-        median_secs,
-        samples: samples.len(),
-        end_coord,
+        median_catchup_secs,
+        median_restart_secs,
+        median_arm_secs,
+        median_total_secs,
+        median_frames,
+        samples,
+        end_coords,
     }
+}
+
+fn coord_delta(a: [f32; 3], b: [f32; 3]) -> Option<f32> {
+    if !a.iter().all(|v| v.is_finite()) || !b.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    if a.map(f32::to_bits) == b.map(f32::to_bits) {
+        return Some(0.0);
+    }
+    Some(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt())
+}
+
+fn max_coord_delta(baseline: [f32; 3], coords: &[[f32; 3]]) -> Option<f32> {
+    if coords.is_empty() {
+        return None;
+    }
+    let mut worst = 0.0f32;
+    for &c in coords {
+        let d = coord_delta(baseline, c)?;
+        if d > worst {
+            worst = d;
+        }
+    }
+    Some(worst)
+}
+
+fn judge_scaling(
+    slow: &SpeedTiming,
+    fast: &SpeedTiming,
+    turbo: &SpeedTiming,
+) -> Result<(f64, f64, f64), String> {
+    if slow.samples != TRIALS as usize
+        || fast.samples != TRIALS as usize
+        || turbo.samples != TRIALS as usize
+        || slow.end_coords.len() != TRIALS as usize
+        || fast.end_coords.len() != TRIALS as usize
+        || turbo.end_coords.len() != TRIALS as usize
+    {
+        return Err("not all planned trials completed — splice path not working".to_string());
+    }
+    if !slow.median_catchup_secs.is_finite()
+        || !fast.median_catchup_secs.is_finite()
+        || !turbo.median_catchup_secs.is_finite()
+        || fast.median_catchup_secs <= 0.0
+        || turbo.median_catchup_secs <= 0.0
+    {
+        return Err("non-finite or zero median catch-up timing".to_string());
+    }
+    let baseline = slow.end_coords[0];
+    let slow_delta = max_coord_delta(baseline, &slow.end_coords)
+        .ok_or_else(|| "missing or non-finite 1× end coordinates".to_string())?;
+    let fast_delta = max_coord_delta(baseline, &fast.end_coords)
+        .ok_or_else(|| "missing or non-finite 64× end coordinates".to_string())?;
+    let turbo_delta = max_coord_delta(baseline, &turbo.end_coords)
+        .ok_or_else(|| "missing or non-finite 256× end coordinates".to_string())?;
+    if slow_delta != 0.0 {
+        return Err(format!(
+            "1× trials were not reproducible across runs (delta {slow_delta:.6})"
+        ));
+    }
+    if fast_delta != 0.0 {
+        return Err(format!(
+            "64× end coordinate drifted from 1× by {fast_delta:.6}"
+        ));
+    }
+    if turbo_delta != 0.0 {
+        return Err(format!(
+            "256× end coordinate drifted from 1× by {turbo_delta:.6}"
+        ));
+    }
+    let fast_ratio = slow.median_catchup_secs / fast.median_catchup_secs;
+    let turbo_ratio = slow.median_catchup_secs / turbo.median_catchup_secs;
+    let turbo_over_fast = turbo.median_catchup_secs / fast.median_catchup_secs;
+    if fast_ratio < FAST_MIN_RATIO {
+        return Err(format!(
+            "64× catch-up is only {fast_ratio:.1}× faster than 1× (floor {FAST_MIN_RATIO:.1}×)"
+        ));
+    }
+    if turbo_ratio < TURBO_MIN_RATIO {
+        return Err(format!(
+            "256× catch-up is only {turbo_ratio:.1}× faster than 1× (floor {TURBO_MIN_RATIO:.1}×) — quadratic ramp-up regression"
+        ));
+    }
+    if turbo_over_fast > TURBO_OVER_FAST_MAX_RATIO {
+        return Err(format!(
+            "256× ({:.3}s) did not beat 64× ({:.3}s) by the required margin (ratio {turbo_over_fast:.2} > {TURBO_OVER_FAST_MAX_RATIO:.2})",
+            turbo.median_catchup_secs, fast.median_catchup_secs
+        ));
+    }
+    Ok((fast_ratio, turbo_ratio, turbo_over_fast))
 }
 
 pub fn run() -> bool {
     println!(
-        "=== CATCH-UP SPEED test (median T_{:.0}x / T_{:.0}x to splice frame {}) ===",
-        SLOW_SPEED, FAST_SPEED, VERIFY_FRAMES
+        "=== CATCH-UP SPEED test (1× vs {:.0}× vs {:.0}× to splice frame {}) ===",
+        FAST_SPEED, TURBO_SPEED, VERIFY_FRAMES
     );
 
     let mut client = harness::ensure_game_running();
@@ -132,54 +286,108 @@ pub fn run() -> bool {
 
     let slow = measure_speed(&mut client, &rec, SLOW_SPEED);
     let fast = measure_speed(&mut client, &rec, FAST_SPEED);
+    let turbo = measure_speed(&mut client, &rec, TURBO_SPEED);
 
     client.state_mut().playback_speed = 1.0;
 
     println!("\n=== CATCH-UP SPEED SUMMARY ===");
-    println!(
-        "  T_{:.0}x = {:.3}s ({} samples)",
-        slow.speed, slow.median_secs, slow.samples
-    );
-    println!(
-        "  T_{:.0}x = {:.3}s ({} samples)",
-        fast.speed, fast.median_secs, fast.samples
-    );
-
-    if let (Some(a), Some(b)) = (slow.end_coord, fast.end_coord) {
-        let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    for timing in [&slow, &fast, &turbo] {
         println!(
-            "  splice end-coord delta 1x vs 64x = {:.4}  (1x=({:.3},{:.3},{:.3}) 64x=({:.3},{:.3},{:.3}))",
-            d, a[0], a[1], a[2], b[0], b[1], b[2]
+            "  {:3.0}×: catchup={:.3}s  restart={:.0}ms  arm={:.0}ms  total={:.3}s  frames={:.0}  ({} samples)",
+            timing.speed,
+            timing.median_catchup_secs,
+            timing.median_restart_secs * 1000.0,
+            timing.median_arm_secs * 1000.0,
+            timing.median_total_secs,
+            timing.median_frames,
+            timing.samples
         );
     }
 
-    if slow.samples != TRIALS as usize || fast.samples != TRIALS as usize {
-        println!("*** CATCH-UP SPEED INCONCLUSIVE: not all planned trials completed — splice path not working. ***");
-        return false;
-    }
-    if !slow.median_secs.is_finite() || !fast.median_secs.is_finite() || fast.median_secs <= 0.0 {
-        println!("*** CATCH-UP SPEED INCONCLUSIVE: 64× median is zero — timing resolution too coarse. ***");
-        return false;
+    if let Some(&baseline) = slow.end_coords.first() {
+        if let Some(d) = max_coord_delta(baseline, &fast.end_coords) {
+            println!("  splice end-coord max delta 1× vs 64×  = {d:.6}");
+        }
+        if let Some(d) = max_coord_delta(baseline, &turbo.end_coords) {
+            println!("  splice end-coord max delta 1× vs 256× = {d:.6}");
+        }
     }
 
-    let ratio = slow.median_secs / fast.median_secs;
-    println!(
-        "  effective catch-up = {:.2}× faster than 1× (floor {:.1}×)",
-        ratio, CATCHUP_MIN_RATIO
-    );
+    match judge_scaling(&slow, &fast, &turbo) {
+        Ok((fast_ratio, turbo_ratio, turbo_over_fast)) => {
+            println!(
+                "  effective catch-up: 64×={fast_ratio:.1}× (floor {FAST_MIN_RATIO:.0}×), 256×={turbo_ratio:.1}× (floor {TURBO_MIN_RATIO:.0}×), 256×/64×={turbo_over_fast:.2}"
+            );
+            println!("*** CATCH-UP SPEED OK ***");
+            true
+        }
+        Err(reason) => {
+            println!("*** CATCH-UP SPEED FAILED: {reason} ***");
+            false
+        }
+    }
+}
 
-    if ratio >= CATCHUP_MIN_RATIO {
-        println!(
-            "*** CATCH-UP SPEED OK: 64× catch-up is {:.1}× faster than 1× (>= {:.1}×). ***",
-            ratio, CATCHUP_MIN_RATIO
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timing(speed: f32, catchup: f64, coords: Vec<[f32; 3]>) -> SpeedTiming {
+        SpeedTiming {
+            speed,
+            median_catchup_secs: catchup,
+            median_restart_secs: 0.14,
+            median_arm_secs: 0.01,
+            median_total_secs: 0.15 + catchup,
+            median_frames: 10.0,
+            samples: coords.len(),
+            end_coords: coords,
+        }
+    }
+
+    #[test]
+    fn scaling_accepts_linear_256x_catchup_with_exact_coords() {
+        let p = [12.5, -3.25, 840.0];
+        let res = judge_scaling(
+            &timing(1.0, 22.0, vec![p; 3]),
+            &timing(64.0, 0.36, vec![p; 3]),
+            &timing(256.0, 0.11, vec![p; 3]),
         );
-        true
-    } else {
-        println!(
-            "*** CATCH-UP SPEED FAILED: 64× catch-up is only {:.1}× faster than 1× (< {:.1}×) — \
-             the speed scaling collapsed back toward native. CONT will feel slow. ***",
-            ratio, CATCHUP_MIN_RATIO
+        assert!(res.is_ok(), "{res:?}");
+    }
+
+    #[test]
+    fn scaling_rejects_old_quadratic_ramp_plateau() {
+        let p = [12.5, -3.25, 840.0];
+        let res = judge_scaling(
+            &timing(1.0, 22.0, vec![p; 3]),
+            &timing(64.0, 0.86, vec![p; 3]),
+            &timing(256.0, 0.85, vec![p; 3]),
         );
-        false
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn scaling_rejects_any_coordinate_drift_in_any_trial() {
+        let p = [12.5, -3.25, 840.0];
+        let drifted = [12.5, -3.25, 840.001];
+        assert!(judge_scaling(
+            &timing(1.0, 22.0, vec![p; 3]),
+            &timing(64.0, 0.36, vec![drifted, p, p]),
+            &timing(256.0, 0.11, vec![p; 3]),
+        )
+        .is_err());
+        assert!(judge_scaling(
+            &timing(1.0, 22.0, vec![p; 3]),
+            &timing(64.0, 0.36, vec![p; 3]),
+            &timing(256.0, 0.11, vec![p, drifted, p]),
+        )
+        .is_err());
+        assert!(judge_scaling(
+            &timing(1.0, 22.0, vec![p, drifted, p]),
+            &timing(64.0, 0.36, vec![p; 3]),
+            &timing(256.0, 0.11, vec![p; 3]),
+        )
+        .is_err());
     }
 }

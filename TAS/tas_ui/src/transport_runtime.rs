@@ -146,6 +146,17 @@ impl TransportRuntime {
         matches!(self.state, TransportState::Running { .. })
     }
 
+    pub(crate) fn cycle_poll_delay(&self) -> Duration {
+        match &self.state {
+            TransportState::Running { controller, .. }
+                if controller.needs_tight_polling() || self.playback_speed > 2.0 =>
+            {
+                Duration::from_millis(2)
+            }
+            _ => Duration::from_millis(16),
+        }
+    }
+
     pub(crate) fn owns_game(&self) -> bool {
         match &self.state {
             TransportState::Running { controller, .. } => controller.is_owned(),
@@ -433,5 +444,37 @@ mod tests {
         assert_eq!(transport.speed_to_assert(TasMode::Rec as u32), 0.5);
         transport.clear_catchup();
         assert_eq!(transport.speed_to_assert(TasMode::Rec as u32), 0.5);
+    }
+
+    #[test]
+    fn cycle_poll_delay_stays_fast_during_catchup_and_calm_during_1x_watch() {
+        let mut transport = TransportRuntime::new(1.0);
+        assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(16));
+        let req = ArmRequest {
+            command: TasCommand::ArmContinue,
+            arming_allowed: true,
+            recorded: 500,
+            continue_from_frame: 400,
+            gate: 299,
+            input_model: tas_shared::TAS_INPUT_MODEL_HELD,
+            trajectory_ticks: u32::MAX,
+        };
+        let cfg = ArmConfig {
+            arm: Arm::Continue,
+            speed: 256.0,
+            continue_from_frame: 400,
+            gate_align_rec: 299,
+            max_retries: 0,
+            input_model: tas_shared::TAS_INPUT_MODEL_HELD,
+            trajectory_ticks: u32::MAX,
+        };
+        transport.playback_speed = 256.0;
+        transport.state = TransportState::Running {
+            controller: TransportController::new(cfg),
+            deadline: Instant::now(),
+            request: req,
+            pending_resume_speed: None,
+        };
+        assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(2));
     }
 }

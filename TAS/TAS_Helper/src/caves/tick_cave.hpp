@@ -155,6 +155,9 @@ static void TickCave_Callback(SafetyHookContext& ctx) {
         g_spliceDrainPending = false;
 
         const int32_t owed = realTick;
+        if (fast_forward && !catchup_drain && !splice_parked) {
+            realTick = ScaleFastForwardTicks(realTick, s->playback_speed, TICK_CAVE_PER_FRAME_CAP);
+        }
         realTick = LimitTicksToSplice(s, realTick);
 
         ChooseTickCount(ctx, s, owed, realTick, catchup_drain, splice_parked);
