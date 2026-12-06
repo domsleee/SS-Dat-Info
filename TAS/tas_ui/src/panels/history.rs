@@ -285,6 +285,7 @@ pub fn show(
             .any(|item| matches!(*item, DisplayItem::Row { idx, .. } if idx == c))
     });
 
+    let mut f2_reveal = None;
     if edit.is_none()
         && current_visible
         && !ui.ctx().wants_keyboard_input()
@@ -292,6 +293,7 @@ pub fn show(
     {
         if let Some(e) = current.and_then(|i| history.entries().get(i)) {
             edit = Some((e.entry_id, e.custom_name.clone().unwrap_or_default()));
+            f2_reveal = Some(e.entry_id);
             ui.memory_mut(|m| m.request_focus(egui::Id::new(("hist_rename", e.entry_id))));
         }
     }
@@ -317,7 +319,9 @@ pub fn show(
             let newest = cached.newest;
             let seen_key = ui.id().with("newest_history_entry");
             let previous: Option<u64> = ui.data(|d| d.get_temp(seen_key));
-            let reveal = newest.filter(|id| previous.is_some_and(|seen| *id > seen));
+            let reveal = f2_reveal.or_else(|| {
+                newest.filter(|id| previous.is_some_and(|seen| *id > seen))
+            });
             if let Some(id) = newest {
                 ui.data_mut(|d| d.insert_temp(seen_key, id));
             }
@@ -976,5 +980,65 @@ mod tests {
         assert_eq!(visible_count(&history, true, false), 0);
         assert!(!rows_hidden(&history, false, true));
         assert_eq!(visible_count(&history, false, true), history.len());
+    }
+
+    #[test]
+    fn virtualized_layout_handles_600_entries_pin_filter_and_slice() {
+        let mut state = tas_shared::zeroed_boxed();
+        state.recorded_count = 50;
+        let snap = crate::recording::RecordingSnapshot::from_state(&state);
+        let mut history = RecordingHistory::new(650);
+        history.set_live_level(Some("FE"));
+        for i in 0..600 {
+            history.push_snapshot_data(snap.clone(), format!("Run {i}"));
+        }
+        let today = chrono::Local::now().date_naive();
+        let key1 = LayoutKey {
+            revision: history.revision(),
+            entry_count: history.len(),
+            level_filter: Some("FE".to_string()),
+            resolving: false,
+            today,
+        };
+        let layout1 = build_layout(&history, Some("FE"), false, key1.clone());
+        assert_eq!(layout1.items.len(), 601);
+        let first_mid = layout1
+            .items
+            .partition_point(|item| item.y() + item.height() < 5000.0);
+        assert!(first_mid > 50 && first_mid < 550);
+        assert!(layout1.items[first_mid].y() + layout1.items[first_mid].height() >= 5000.0);
+
+        let first_id = history.entries()[0].entry_id;
+        history.set_pinned(first_id, true);
+        assert_ne!(history.revision(), key1.revision);
+        let layout_pinned = build_layout(
+            &history,
+            Some("FE"),
+            false,
+            LayoutKey {
+                revision: history.revision(),
+                ..key1.clone()
+            },
+        );
+        let first_row = layout_pinned
+            .items
+            .iter()
+            .find_map(|item| match *item {
+                DisplayItem::Row { entry_id, .. } => Some(entry_id),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(first_row, first_id);
+
+        let layout_other_level = build_layout(
+            &history,
+            Some("AH"),
+            false,
+            LayoutKey {
+                level_filter: Some("AH".to_string()),
+                ..key1
+            },
+        );
+        assert!(layout_other_level.items.is_empty());
     }
 }

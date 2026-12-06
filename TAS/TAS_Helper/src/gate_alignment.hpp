@@ -69,3 +69,89 @@ inline int32_t ScaleFastForwardTicks(int32_t realTick, float playback_speed, int
     }
     return static_cast<int32_t>(scaled);
 }
+
+inline constexpr int32_t TICK_CAVE_CATCHUP_THRESHOLD = 50;
+
+struct TickCaveInput {
+    int32_t raw_ticks;
+    bool mode_off;
+    bool mode_play;
+    float playback_speed;
+    float native_tick_advance;
+    int32_t per_frame_cap;
+    int32_t native_clamp_1x;
+    bool resumed_from_freeze;
+    bool splice_drain_pending;
+    uint32_t continue_from_frame;
+    uint32_t playback_pos;
+    uint32_t live_gate;
+    uint32_t gate_align_rec;
+    bool splice_approved;
+};
+
+struct TickCaveDecision {
+    int32_t ticks_to_run;
+    float tick_advance;
+    bool catchup_drain;
+    bool splice_parked;
+};
+
+inline TickCaveDecision ComputeTickDecision(const TickCaveInput& in) {
+    const bool fast_forward = in.mode_play && in.playback_speed > 1.0f;
+    const uint32_t aligned_splice =
+        GateAlignedSplicePos(in.continue_from_frame, in.live_gate, in.gate_align_rec);
+    const bool splice_parked = in.continue_from_frame > 0 && in.mode_play
+                               && in.gate_align_rec != 0 && !in.splice_approved
+                               && in.playback_pos >= aligned_splice;
+    const bool catchup_drain =
+        !splice_parked
+        && ((in.raw_ticks > TICK_CAVE_CATCHUP_THRESHOLD
+             && (in.mode_off || in.playback_speed == 1.0f || in.resumed_from_freeze))
+            || (in.splice_drain_pending && in.raw_ticks > 1));
+
+    if (catchup_drain) {
+        return TickCaveDecision{
+            1,
+            static_cast<float>(in.raw_ticks) * in.native_tick_advance,
+            true,
+            false,
+        };
+    }
+
+    int32_t realTick = in.raw_ticks;
+    if (fast_forward && !splice_parked) {
+        realTick = ScaleFastForwardTicks(realTick, in.playback_speed, in.per_frame_cap);
+    }
+    if (in.continue_from_frame > 0 && in.mode_play) {
+        const int32_t remaining = static_cast<int32_t>(ContinueSpliceTickLimit(
+            in.playback_pos, aligned_splice,
+            in.gate_align_rec == 0 || in.splice_approved, in.gate_align_rec));
+        if (realTick > remaining) {
+            realTick = remaining;
+        }
+    }
+    if (realTick < 0) {
+        realTick = 0;
+    }
+    if (realTick > in.per_frame_cap) {
+        realTick = in.per_frame_cap;
+    }
+    if ((in.mode_off || in.playback_speed <= 1.0f) && realTick > in.native_clamp_1x) {
+        realTick = in.native_clamp_1x;
+    }
+    if (splice_parked) {
+        realTick = 0;
+    }
+
+    const float tick_advance =
+        (!in.mode_off && in.playback_speed > 0.0f && in.playback_speed != 1.0f)
+            ? (in.native_tick_advance / in.playback_speed)
+            : in.native_tick_advance;
+
+    return TickCaveDecision{
+        realTick,
+        tick_advance,
+        false,
+        splice_parked,
+    };
+}

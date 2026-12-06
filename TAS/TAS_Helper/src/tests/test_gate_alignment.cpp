@@ -103,24 +103,149 @@ int main() {
     check(ScaleFastForwardTicks(1, 256.0f, 0) == 1, "scale_nonpositive_cap_unchanged");
     check(ScaleFastForwardTicks(1, 2.0f, 512) == 2, "scale_2x_single_tick");
     check(ScaleFastForwardTicks(2, 2.0f, 512) == 4, "scale_2x_double_tick");
-    check(ScaleFastForwardTicks(1, 64.0f, 512) == 64, "scale_64x_first_frame_full_speed");
-    check(ScaleFastForwardTicks(1, 256.0f, 512) == 256, "scale_256x_first_frame_full_speed");
-    check(ScaleFastForwardTicks(2, 256.0f, 512) == 512, "scale_256x_caps_at_512");
-    check(ScaleFastForwardTicks(1, 512.0f, 512) == 512, "scale_512x_caps_at_512");
-    check(ScaleFastForwardTicks(1, 1024.0f, 512) == 512, "scale_1024x_caps_at_512");
-    check(ScaleFastForwardTicks(600, 2.0f, 512) == 512, "scale_input_above_cap_clamps");
+    check(ScaleFastForwardTicks(1, 64.0f, 256) == 64, "scale_64x_first_frame_full_speed");
+    check(ScaleFastForwardTicks(1, 256.0f, 256) == 256, "scale_256x_first_frame_full_speed");
+    check(ScaleFastForwardTicks(2, 256.0f, 256) == 256, "scale_256x_caps_at_256");
+    check(ScaleFastForwardTicks(1, 512.0f, 256) == 256, "scale_512x_caps_at_256");
+    check(ScaleFastForwardTicks(1, 1024.0f, 256) == 256, "scale_1024x_caps_at_256");
+    check(ScaleFastForwardTicks(600, 2.0f, 256) == 256, "scale_input_above_cap_clamps");
 
     bool ok_60hz = false;
-    double t_256_60hz = SimulateCatchupSeconds(2619, 256.0f, 1.0 / 60.0, 512, ok_60hz);
-    check(ok_60hz && t_256_60hz < 0.15, "catchup_256x_60hz_eliminates_quadratic_ramp");
+    double t_256_60hz = SimulateCatchupSeconds(2619, 256.0f, 1.0 / 60.0, 256, ok_60hz);
+    check(ok_60hz && t_256_60hz < 0.25, "catchup_256x_60hz_eliminates_quadratic_ramp");
 
     bool ok_165hz = false;
-    double t_256_165hz = SimulateCatchupSeconds(2619, 256.0f, 1.0 / 165.0, 512, ok_165hz);
+    double t_256_165hz = SimulateCatchupSeconds(2619, 256.0f, 1.0 / 165.0, 256, ok_165hz);
     check(ok_165hz && t_256_165hz < 0.15, "catchup_256x_165hz_eliminates_quadratic_ramp");
 
     bool ok_2x = false;
-    double t_2x = SimulateCatchupSeconds(600, 2.0f, 1.0 / 60.0, 512, ok_2x);
+    double t_2x = SimulateCatchupSeconds(600, 2.0f, 1.0 / 60.0, 256, ok_2x);
     check(ok_2x && t_2x > 2.95 && t_2x < 3.05, "play_2x_keeps_exact_pacing_without_overrun");
+
+    auto baseInput = []() {
+        TickCaveInput in{};
+        in.raw_ticks = 1;
+        in.mode_off = false;
+        in.mode_play = true;
+        in.playback_speed = 256.0f;
+        in.native_tick_advance = 0.01f;
+        in.per_frame_cap = 256;
+        in.native_clamp_1x = 20;
+        in.resumed_from_freeze = false;
+        in.splice_drain_pending = false;
+        in.continue_from_frame = 2200;
+        in.playback_pos = 400;
+        in.live_gate = 298;
+        in.gate_align_rec = 299;
+        in.splice_approved = false;
+        return in;
+    };
+
+    {
+        auto in = baseInput();
+        auto d = ComputeTickDecision(in);
+        check(!d.catchup_drain && !d.splice_parked && d.ticks_to_run == 256
+                  && std::fabs(d.tick_advance - (0.01f / 256.0f)) < 1e-7f,
+              "decision_fast_forward_scales_on_frame_1");
+    }
+    {
+        auto in = baseInput();
+        in.raw_ticks = 80;
+        in.resumed_from_freeze = true;
+        auto d = ComputeTickDecision(in);
+        check(d.catchup_drain && d.ticks_to_run == 1
+                  && std::fabs(d.tick_advance - 0.80f) < 1e-5f,
+              "decision_freeze_during_fast_forward_drains_unscaled_owed");
+    }
+    {
+        auto in = baseInput();
+        in.mode_play = false;
+        in.playback_speed = 1.0f;
+        in.splice_drain_pending = true;
+        in.raw_ticks = 9;
+        auto d = ComputeTickDecision(in);
+        check(d.catchup_drain && d.ticks_to_run == 1
+                  && std::fabs(d.tick_advance - 0.09f) < 1e-5f,
+              "decision_splice_drain_pending_drains_multi_tick_backlog");
+    }
+    {
+        auto in = baseInput();
+        in.mode_play = false;
+        in.playback_speed = 1.0f;
+        in.splice_drain_pending = true;
+        in.raw_ticks = 1;
+        auto d = ComputeTickDecision(in);
+        check(!d.catchup_drain && d.ticks_to_run == 1
+                  && std::fabs(d.tick_advance - 0.01f) < 1e-6f,
+              "decision_splice_drain_pending_ignored_for_single_tick");
+    }
+    {
+        auto in = baseInput();
+        in.playback_pos = 2199;
+        in.splice_approved = false;
+        in.raw_ticks = 200;
+        in.splice_drain_pending = true;
+        auto d = ComputeTickDecision(in);
+        check(d.splice_parked && !d.catchup_drain && d.ticks_to_run == 0,
+              "decision_unapproved_parked_splice_emits_zero_ticks");
+        in.splice_approved = true;
+        in.splice_drain_pending = false;
+        in.raw_ticks = 1;
+        auto d2 = ComputeTickDecision(in);
+        check(!d2.splice_parked && d2.ticks_to_run == 1,
+              "decision_approved_splice_emits_single_resume_tick");
+    }
+    {
+        auto in = baseInput();
+        in.playback_pos = 2150;
+        in.raw_ticks = 2;
+        auto d = ComputeTickDecision(in);
+        check(d.ticks_to_run == 49, "decision_fast_forward_clamps_to_remaining_before_splice");
+    }
+    {
+        auto in = baseInput();
+        in.mode_off = true;
+        in.mode_play = false;
+        in.playback_speed = 256.0f;
+        in.splice_drain_pending = true;
+        in.raw_ticks = 12;
+        auto d = ComputeTickDecision(in);
+        check(d.catchup_drain && d.ticks_to_run == 1
+                  && std::fabs(d.tick_advance - 0.12f) < 1e-5f,
+              "decision_stop_pays_back_cap_shortfall_in_one_tick");
+    }
+    {
+        auto in = baseInput();
+        in.mode_off = true;
+        in.mode_play = false;
+        in.playback_speed = 256.0f;
+        in.raw_ticks = 35;
+        auto d = ComputeTickDecision(in);
+        check(!d.catchup_drain && d.ticks_to_run == 20
+                  && std::fabs(d.tick_advance - 0.01f) < 1e-6f,
+              "decision_off_mode_clamps_at_native_20_and_1x_advance");
+    }
+    {
+        auto in = baseInput();
+        in.mode_off = false;
+        in.mode_play = false;
+        in.playback_speed = 1.0f;
+        in.raw_ticks = 35;
+        auto d = ComputeTickDecision(in);
+        check(!d.catchup_drain && d.ticks_to_run == 20,
+              "decision_rec_mode_1x_clamps_at_native_20");
+    }
+    {
+        auto in = baseInput();
+        in.mode_off = false;
+        in.mode_play = false;
+        in.playback_speed = 2.0f;
+        in.raw_ticks = 3;
+        auto d = ComputeTickDecision(in);
+        check(!d.catchup_drain && d.ticks_to_run == 3
+                  && std::fabs(d.tick_advance - 0.005f) < 1e-6f,
+              "decision_rec_mode_2x_does_not_fast_forward_scale");
+    }
 
     return FinishTests();
 }

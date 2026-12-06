@@ -51,7 +51,7 @@ fn renamed(old: PathBuf, new: PathBuf) -> PathBuf {
 
 fn sanitize_catchup_speed(speed: f32) -> f32 {
     if speed.is_finite() {
-        speed.clamp(1.0, 1024.0)
+        speed.clamp(1.0, 256.0)
     } else {
         Settings::default().cont_catchup_speed
     }
@@ -172,6 +172,6 @@ mod tests {
 
         s.cont_catchup_speed = 9999.0;
         s.sanitize();
-        assert_eq!(s.cont_catchup_speed, 1024.0);
+        assert_eq!(s.cont_catchup_speed, 256.0);
     }
 }

@@ -145,13 +145,13 @@ pub fn show(ui: &mut egui::Ui, log: &mut UiLog, show_dll: &mut bool) {
                 );
                 return;
             }
-            let row_h = 15.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let row_h = ui.fonts(|f| f.row_height(&egui::FontId::monospace(10.5)));
             egui::ScrollArea::vertical()
                 .id_salt("log_scroll")
                 .stick_to_bottom(true)
                 .auto_shrink(false)
                 .show_rows(ui, row_h, visible.len(), |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
                     for &line in &visible[range] {
                         ui.add(
                             egui::Label::new(

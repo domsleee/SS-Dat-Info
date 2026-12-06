@@ -149,3 +149,65 @@ fn disqualified_finish_does_not_stamp_fabricated_finish_time() {
         entry.label
     );
 }
+
+#[test]
+fn finalize_recording_session_auto_stages_from_only_when_zero() {
+    let mut app = idle_in_level_app(350);
+    app.session.active = Some(crate::session::ActiveSession {
+        kind: RecordingSessionKind::Rec,
+        start_tick: 0,
+        max_recorded_count: 350,
+    });
+    let snap = recording::RecordingSnapshot::from_state(app.conn.shared.as_ref().unwrap().state());
+    assert_eq!(app.view.continue_from_frame, 0);
+    assert!(app.finalize_recording_session(&snap, 350));
+    assert_eq!(app.view.continue_from_frame, 350);
+    assert_eq!(app.view.continue_from_text, "350");
+
+    app.view.stage_continue_frame(120);
+    app.session.active = Some(crate::session::ActiveSession {
+        kind: RecordingSessionKind::Continue,
+        start_tick: 120,
+        max_recorded_count: 500,
+    });
+    app.conn.shared.as_mut().unwrap().state_mut().recorded_count = 500;
+    let snap2 = recording::RecordingSnapshot::from_state(app.conn.shared.as_ref().unwrap().state());
+    assert!(app.finalize_recording_session(&snap2, 500));
+    assert_eq!(app.view.continue_from_frame, 120);
+    assert_eq!(app.view.continue_from_text, "120");
+}
+
+#[test]
+fn start_recording_session_resets_timeline_on_rec_only() {
+    let mut app = idle_in_level_app(200);
+    app.view.timeline = timeline::TimelineView::chosen(50, 150);
+    app.session.pending = Some(crate::session::StartContext::Continue { splice: 100 });
+    app.start_recording_session(100, 200);
+    assert_eq!(app.view.timeline.start, 50);
+    assert_eq!(app.view.timeline.end, 150);
+
+    app.session.pending = Some(crate::session::StartContext::Rec);
+    app.start_recording_session(0, 0);
+    assert_eq!(app.view.timeline, timeline::TimelineView::default());
+}
+
+#[test]
+fn cached_timer_anchor_invalidates_when_coords_change_with_same_count() {
+    let mut app = idle_in_level_app(5);
+    {
+        let s = app.conn.shared.as_mut().unwrap().state_mut();
+        s.level_id = u32::MAX;
+        for i in 0..5 {
+            s.rec_coords[i] = [1.0, 2.0, 3.0];
+        }
+        s.rec_coords[2] = [1.0, 2.0, 4.0];
+    }
+    assert_eq!(app.cached_timer_anchor(None), 2);
+
+    {
+        let s = app.conn.shared.as_mut().unwrap().state_mut();
+        s.rec_coords[2] = [1.0, 2.0, 3.0];
+        s.rec_coords[4] = [1.0, 2.0, 5.0];
+    }
+    assert_eq!(app.cached_timer_anchor(None), 4);
+}

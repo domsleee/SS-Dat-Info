@@ -148,11 +148,10 @@ impl TransportRuntime {
 
     pub(crate) fn cycle_poll_delay(&self) -> Duration {
         match &self.state {
-            TransportState::Running { controller, .. }
-                if controller.needs_tight_polling() || self.playback_speed > 2.0 =>
-            {
+            TransportState::Running { controller, .. } if controller.needs_tight_polling() => {
                 Duration::from_millis(2)
             }
+            TransportState::Running { .. } if self.playback_speed > 2.0 => Duration::from_millis(8),
             _ => Duration::from_millis(16),
         }
     }
@@ -476,5 +475,35 @@ mod tests {
             pending_resume_speed: None,
         };
         assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(2));
+
+        let mut shared = TasSharedMemoryClient::new_test_mapping();
+        shared.state_mut().mode = TasMode::Off as u32;
+        shared.state_mut().restart_state = 2;
+        shared.state_mut().owner_pid = std::process::id();
+        shared.state_mut().owner_result = tas_shared::TAS_OWNER_RESULT_OWNED;
+        if let TransportState::Running { controller, .. } = &mut transport.state {
+            for _ in 0..8 {
+                let _ = controller.step(&mut shared);
+                let req_seq = shared
+                    .state()
+                    .owner_request_seq
+                    .load(std::sync::atomic::Ordering::Acquire);
+                if req_seq > 0 {
+                    shared
+                        .state()
+                        .owner_ack_seq
+                        .store(req_seq, std::sync::atomic::Ordering::Release);
+                }
+                shared.state_mut().command = tas_shared::TasCommand::Idle as u32;
+                shared.state_mut().restart_state = 2;
+                if !controller.needs_tight_polling() {
+                    break;
+                }
+            }
+            assert!(!controller.needs_tight_polling());
+        }
+        assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(8));
+        transport.playback_speed = 1.0;
+        assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(16));
     }
 }

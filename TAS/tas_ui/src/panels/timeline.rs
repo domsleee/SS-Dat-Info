@@ -508,7 +508,8 @@ pub fn show(
         }
         if editable
             && edit.drag.is_none()
-            && (runs_changed || edit.work.len() != edit.cached_runs.len())
+            && edit.field.is_none()
+            && (runs_changed || edit.work != edit.cached_runs)
         {
             edit.work.clone_from(&edit.cached_runs);
         }
@@ -2165,5 +2166,21 @@ mod tests {
             active_timeline_tick(&state, None),
             Some((490, TasMode::Play))
         );
+    }
+
+    #[test]
+    fn edit_work_resyncs_after_dropped_edit() {
+        let mut h = Harness::new();
+        h.frame(vec![]);
+        let before = h.edit.work.clone();
+        assert!(!before.is_empty());
+        h.edit.work.push(InputEvent {
+            bit: input_bits::RIGHT,
+            start: 10,
+            end: 20,
+        });
+        assert_ne!(h.edit.work, before);
+        h.frame(vec![]);
+        assert_eq!(h.edit.work, before);
     }
 }

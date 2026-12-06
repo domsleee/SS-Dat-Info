@@ -609,11 +609,11 @@ impl TasApp {
 
         self.step_cycle(ctx);
 
+        let was_running = self.transport.is_running();
         self.show_central_panel(ctx);
         self.apply_pending_input_edit();
 
         let prev_panels = (self.settings.show_history, self.settings.show_log);
-        let was_running = self.transport.is_running();
         let mut shortcut_actions = self.handle_shortcuts_with_focus(ctx, had_keyboard_focus);
         shortcut_actions.extend(self.poll_global_shortcuts());
         for cmd in shortcut_actions {

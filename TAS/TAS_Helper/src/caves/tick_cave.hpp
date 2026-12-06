@@ -50,7 +50,7 @@ static constexpr float TICK_ADVANCE_DEFAULT = 0.01f;
 
 static float g_nativeTickAdvance = TICK_ADVANCE_DEFAULT;
 
-static constexpr int32_t TICK_CAVE_PER_FRAME_CAP = 512;
+static constexpr int32_t TICK_CAVE_PER_FRAME_CAP = 256;
 
 static constexpr int32_t NATIVE_GAME_CLAMP_AT_1X = 20;
 
@@ -72,59 +72,6 @@ static bool ResumedFromFreeze(bool fast_forward) {
     return resumed_from_freeze;
 }
 
-static bool IsSpliceParked(TasSharedState* s) {
-    bool splice_parked = false;
-    if (s->continue_from_frame > 0 && s->mode == MODE_PLAY
-        && s->gate_align_rec != 0 && s->cont_splice_approved == 0) {
-        uint32_t park_at = GateAlignedSplicePos(
-            s->continue_from_frame, LiveGate(s), s->gate_align_rec);
-        splice_parked = s->playback_pos >= park_at;
-    }
-    return splice_parked;
-}
-
-static int32_t LimitTicksToSplice(TasSharedState* s, int32_t realTick) {
-    uint32_t aligned_splice = GateAlignedSplicePos(
-        s->continue_from_frame, LiveGate(s), s->gate_align_rec);
-    if (s->continue_from_frame > 0 && s->mode == MODE_PLAY) {
-        int32_t remaining = (int32_t)ContinueSpliceTickLimit(
-            s->playback_pos, aligned_splice,
-            s->gate_align_rec == 0 || s->cont_splice_approved != 0,
-            s->gate_align_rec);
-        if (realTick > remaining) realTick = remaining;
-    }
-    return realTick;
-}
-
-static void ChooseTickCount(SafetyHookContext& ctx, TasSharedState* s, int32_t owed,
-                            int32_t realTick, bool catchup_drain, bool splice_parked) {
-    if (catchup_drain) {
-        g_privateTickAdvance = (float)owed * g_nativeTickAdvance;
-        ctx.esi = 1;
-    } else {
-        if (realTick < 0) realTick = 0;
-        if (realTick > TICK_CAVE_PER_FRAME_CAP) realTick = TICK_CAVE_PER_FRAME_CAP;
-
-        if ((s->mode == MODE_OFF || s->playback_speed <= 1.0f) && realTick > NATIVE_GAME_CLAMP_AT_1X) {
-            realTick = NATIVE_GAME_CLAMP_AT_1X;
-        }
-
-        if (splice_parked) realTick = 0;
-
-        ctx.esi = (uintptr_t)realTick;
-    }
-}
-
-static void ApplyPlaybackSpeed(TasSharedState* s, bool catchup_drain) {
-    if (!catchup_drain) {
-        if (s->mode != MODE_OFF && s->playback_speed > 0.0f && s->playback_speed != 1.0f) {
-            g_privateTickAdvance = g_nativeTickAdvance / s->playback_speed;
-        } else {
-            g_privateTickAdvance = g_nativeTickAdvance;
-        }
-    }
-}
-
 static void PublishTickCount(SafetyHookContext& ctx) {
     if (auto* sp = g_tickCaveState) {
         uint32_t emitted = (uint32_t)ctx.esi;
@@ -138,31 +85,30 @@ static void PublishTickCount(SafetyHookContext& ctx) {
 static void TickCave_Callback(SafetyHookContext& ctx) {
     auto* s = g_tickCaveState;
     if (s) {
-        int32_t realTick = (int32_t)ctx.esi;
-
-        const int32_t CATCHUP_THRESHOLD = 50;
-
         const bool fast_forward = s->mode == MODE_PLAY && s->playback_speed > 1.0f;
-        bool resumed_from_freeze = ResumedFromFreeze(fast_forward);
-
-        bool splice_parked = IsSpliceParked(s);
-
-        bool catchup_drain =
-            !splice_parked
-            && ((realTick > CATCHUP_THRESHOLD
-                    && (s->mode == MODE_OFF || s->playback_speed == 1.0f || resumed_from_freeze))
-                || (g_spliceDrainPending && realTick > 1));
+        const bool resumed_from_freeze = ResumedFromFreeze(fast_forward);
+        const bool splice_drain_pending = g_spliceDrainPending;
         g_spliceDrainPending = false;
 
-        const int32_t owed = realTick;
-        if (fast_forward && !catchup_drain && !splice_parked) {
-            realTick = ScaleFastForwardTicks(realTick, s->playback_speed, TICK_CAVE_PER_FRAME_CAP);
-        }
-        realTick = LimitTicksToSplice(s, realTick);
-
-        ChooseTickCount(ctx, s, owed, realTick, catchup_drain, splice_parked);
-
-        ApplyPlaybackSpeed(s, catchup_drain);
+        const TickCaveInput input{
+            (int32_t)ctx.esi,
+            s->mode == MODE_OFF,
+            s->mode == MODE_PLAY,
+            s->playback_speed,
+            g_nativeTickAdvance,
+            TICK_CAVE_PER_FRAME_CAP,
+            NATIVE_GAME_CLAMP_AT_1X,
+            resumed_from_freeze,
+            splice_drain_pending,
+            s->continue_from_frame,
+            s->playback_pos,
+            LiveGate(s),
+            s->gate_align_rec,
+            s->cont_splice_approved != 0,
+        };
+        const TickCaveDecision decision = ComputeTickDecision(input);
+        ctx.esi = (uintptr_t)decision.ticks_to_run;
+        g_privateTickAdvance = decision.tick_advance;
     }
 
     PublishTickCount(ctx);
@@ -190,8 +136,9 @@ bool InstallTickCave(GameAddresses& addr, TasSharedState* state) {
     }
 
     uint8_t* cmp_imm = exeBase + 0x25C83;
+    uint8_t* mov_op = exeBase + 0x26000;
     uint32_t* mov_imm = (uint32_t*)(exeBase + 0x26001);
-    const bool clampOk = *cmp_imm == 0x14 && *mov_imm == 0x14u;
+    const bool clampOk = *cmp_imm == 0x14 && *mov_op == 0xBB && *mov_imm == 0x14u;
     if (!clampOk) {
         Log(std::format("Tick cave: tick clamp bytes unexpected (cmp_imm=0x{:02X} mov_imm=0x{:X}); not patching",
                         *cmp_imm, *mov_imm));

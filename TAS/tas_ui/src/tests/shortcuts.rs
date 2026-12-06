@@ -302,3 +302,96 @@ fn undo_and_redo_shortcuts_are_blocked_in_main_menu_without_live_level() {
         "Ctrl+Z/Ctrl+Y while level is resolving must not stop an active recording"
     );
 }
+
+struct MockShortcutHost {
+    f8_down: bool,
+    game_pid: Option<u32>,
+    fg_pid: Option<u32>,
+}
+
+impl crate::host::Host for MockShortcutHost {
+    fn now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+    fn wait(&self, _d: std::time::Duration) {}
+    fn key_is_down(&self, vk: i32) -> bool {
+        vk == crate::win32::VK_F8 && self.f8_down
+    }
+    fn game_pid(&self) -> Option<u32> {
+        self.game_pid
+    }
+    fn foreground_pid(&self) -> Option<u32> {
+        self.fg_pid
+    }
+    fn pick_load_path(&self, _level_id: u32) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn pick_save_path(
+        &self,
+        _level: Option<&str>,
+        _default_name: &str,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn open_file(&self, _path: &std::path::Path) {}
+    fn open_folder(&self, _path: &std::path::Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn diagnostics_dir(&self) -> std::path::PathBuf {
+        std::env::temp_dir()
+    }
+}
+
+#[test]
+fn global_f8_respects_foreground_covers_off_rec_and_aligned_play() {
+    let mut app = TasApp::blank_with_host(
+        settings::Settings::default(),
+        Box::new(MockShortcutHost {
+            f8_down: true,
+            game_pid: Some(42),
+            fg_pid: Some(99),
+        }),
+    );
+    let mut shared = TasSharedMemoryClient::new_test_mapping();
+    shared.state_mut().game_in_game = 1;
+    shared.state_mut().recorded_count = 600;
+    shared.state_mut().mode = TasMode::Off as u32;
+    app.conn.shared = Some(shared);
+    app.conn.game_pid_seen = Some(42);
+    assert!(app.poll_global_shortcuts().is_empty());
+
+    app.view.prev_global_keys = [false; 5];
+    app.host = Box::new(MockShortcutHost {
+        f8_down: true,
+        game_pid: Some(42),
+        fg_pid: Some(42),
+    });
+    let actions_off = app.poll_global_shortcuts();
+    assert!(matches!(
+        actions_off.first(),
+        Some(transport::Action::SetContinueFrame(600))
+    ));
+
+    app.view.prev_global_keys = [false; 5];
+    app.conn.shared.as_mut().unwrap().state_mut().mode = TasMode::Rec as u32;
+    app.conn.shared.as_mut().unwrap().state_mut().recorded_count = 640;
+    let actions_rec = app.poll_global_shortcuts();
+    assert!(matches!(
+        actions_rec.first(),
+        Some(transport::Action::SetContinueFrame(640))
+    ));
+
+    app.view.prev_global_keys = [false; 5];
+    {
+        let s = app.conn.shared.as_mut().unwrap().state_mut();
+        s.mode = TasMode::Play as u32;
+        s.gate_align_rec = 300;
+        s.gate_index = 320;
+        s.playback_pos = 510;
+    }
+    let actions_play = app.poll_global_shortcuts();
+    assert!(matches!(
+        actions_play.first(),
+        Some(transport::Action::SetContinueFrame(490))
+    ));
+}

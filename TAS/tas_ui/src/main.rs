@@ -40,10 +40,14 @@ fn preferred_wgpu_backends() -> eframe::egui_wgpu::wgpu::Backends {
             backends: dx12,
             ..Default::default()
         });
-    if instance.enumerate_adapters(dx12).is_empty() {
-        eframe::egui_wgpu::wgpu::Backends::PRIMARY | eframe::egui_wgpu::wgpu::Backends::GL
-    } else {
+    let has_hardware_dx12 = instance
+        .enumerate_adapters(dx12)
+        .into_iter()
+        .any(|adapter| adapter.get_info().device_type != eframe::egui_wgpu::wgpu::DeviceType::Cpu);
+    if has_hardware_dx12 {
         dx12
+    } else {
+        eframe::egui_wgpu::wgpu::Backends::PRIMARY | eframe::egui_wgpu::wgpu::Backends::GL
     }
 }
 

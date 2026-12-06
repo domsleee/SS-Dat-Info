@@ -17,7 +17,7 @@ pub(crate) struct View {
     pub(crate) show_shortcuts: bool,
     pub(crate) timeline_hovered: bool,
     pub(crate) timeline_scroll_lock_until: f64,
-    timer_anchor_cache: Option<(u32, Option<String>, [u32; 3], u32)>,
+    timer_anchor_cache: Option<(u32, Option<String>, u32, u32)>,
 }
 
 impl Default for View {
@@ -226,7 +226,7 @@ impl TasApp {
         })
     }
 
-    fn cached_timer_anchor(&mut self, timeline_level: Option<&str>) -> u32 {
+    pub(crate) fn cached_timer_anchor(&mut self, timeline_level: Option<&str>) -> u32 {
         let Some(shared) = self.conn.shared.as_ref() else {
             return 0;
         };
@@ -236,15 +236,27 @@ impl TasApp {
             self.view.timer_anchor_cache = None;
             return 0;
         }
-        let spawn = state.rec_coords[0].map(f32::to_bits);
-        if let Some((c, ref lvl, sp, anchor)) = self.view.timer_anchor_cache {
-            if c == count && lvl.as_deref() == timeline_level && sp == spawn {
+        let effective_level = timeline_level.or(crate::level::resolved_level_code(state));
+        let n = (count as usize).min(state.rec_coords.len());
+        let mut hasher = crc32fast::Hasher::new();
+        for coord in &state.rec_coords[..n] {
+            for &axis in coord {
+                hasher.update(&axis.to_bits().to_le_bytes());
+            }
+        }
+        let coords_crc = hasher.finalize();
+        if let Some((c, ref lvl, crc, anchor)) = self.view.timer_anchor_cache {
+            if c == count && lvl.as_deref() == effective_level && crc == coords_crc {
                 return anchor;
             }
         }
-        let anchor = timeline::game_timer_anchor(state, timeline_level);
-        self.view.timer_anchor_cache =
-            Some((count, timeline_level.map(str::to_owned), spawn, anchor));
+        let anchor = timeline::game_timer_anchor(state, effective_level);
+        self.view.timer_anchor_cache = Some((
+            count,
+            effective_level.map(str::to_owned),
+            coords_crc,
+            anchor,
+        ));
         anchor
     }
 
@@ -336,7 +348,7 @@ impl TasApp {
                             ui.label("CONT catch-up");
                             ui.add(
                                 egui::DragValue::new(&mut self.settings.cont_catchup_speed)
-                                    .range(1.0..=1024.0)
+                                    .range(1.0..=256.0)
                                     .prefix("\u{00D7}")
                                     .speed(2.0),
                             )

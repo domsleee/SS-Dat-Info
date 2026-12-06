@@ -97,6 +97,12 @@ extern "system" {
     fn Process32NextW(snap: HANDLE, entry: *mut ProcessEntry32W) -> BOOL;
     fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
     fn GetExitCodeProcess(handle: HANDLE, exit_code: *mut DWORD) -> BOOL;
+    fn QueryFullProcessImageNameW(
+        handle: HANDLE,
+        flags: DWORD,
+        exe_name: *mut u16,
+        size: *mut DWORD,
+    ) -> BOOL;
     fn CloseHandle(h: HANDLE) -> BOOL;
     fn FindWindowW(class: *const u16, title: *const u16) -> HWND;
     fn IsIconic(hwnd: HWND) -> BOOL;
@@ -120,7 +126,21 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn is_pid_alive(pid: u32) -> bool {
+const SUPREME_EXE_NAMES: [&str; 2] = ["Supreme.exe", "Supreme_v1.035.exe"];
+
+fn is_supreme_image_path(path: &[u16]) -> bool {
+    let base_start = path
+        .iter()
+        .rposition(|&c| c == b'\\' as u16 || c == b'/' as u16)
+        .map_or(0, |idx| idx + 1);
+    let base = &path[base_start..];
+    SUPREME_EXE_NAMES.iter().any(|name| {
+        let target: Vec<u16> = name.encode_utf16().collect();
+        utf16_eq_ignore_ascii_case(base, &target)
+    })
+}
+
+fn is_supreme_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
@@ -130,18 +150,26 @@ fn is_pid_alive(pid: u32) -> bool {
             return false;
         }
         let mut code: DWORD = 0;
-        let ok = GetExitCodeProcess(handle, &mut code) != 0 && code == STILL_ACTIVE;
+        let active = GetExitCodeProcess(handle, &mut code) != 0 && code == STILL_ACTIVE;
+        let matches_image = if active {
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as DWORD;
+            QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0
+                && is_supreme_image_path(&buf[..len as usize])
+        } else {
+            false
+        };
         CloseHandle(handle);
-        ok
+        matches_image
     }
 }
 
 pub fn find_supreme_pid() -> Option<u32> {
     let cached = CACHED_SUPREME_PID.load(Ordering::Relaxed);
-    if is_pid_alive(cached) {
+    if is_supreme_pid_alive(cached) {
         return Some(cached);
     }
-    let found = find_process_pid(&["Supreme.exe", "Supreme_v1.035.exe"]);
+    let found = find_process_pid(&SUPREME_EXE_NAMES);
     CACHED_SUPREME_PID.store(found.unwrap_or(0), Ordering::Relaxed);
     found
 }
@@ -364,5 +392,24 @@ mod tests {
         assert!(!should_throttle_drag_paint(133, 100));
         assert!(should_throttle_drag_paint(10, u64::MAX - 10));
         assert!(!should_throttle_drag_paint(40, u64::MAX - 10));
+    }
+
+    #[test]
+    fn supreme_image_path_matches_game_executables_and_rejects_reused_pids() {
+        let to_u16 = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+        assert!(is_supreme_image_path(&to_u16(
+            r"T:\Games\SupremeORIG\Supreme.exe"
+        )));
+        assert!(is_supreme_image_path(&to_u16(
+            r"C:\Games\SUPREME_V1.035.EXE"
+        )));
+        assert!(is_supreme_image_path(&to_u16("supreme.exe")));
+        assert!(!is_supreme_image_path(&to_u16(
+            r"C:\Windows\System32\notepad.exe"
+        )));
+        assert!(!is_supreme_image_path(&to_u16(
+            r"T:\Games\Supreme.exe\other.exe"
+        )));
+        assert!(!is_supreme_image_path(&to_u16("")));
     }
 }
