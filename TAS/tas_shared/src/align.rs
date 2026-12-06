@@ -63,25 +63,51 @@ pub fn check_aligned_trajectory(
     capture_ok: bool,
     max_depth_rel: u32,
 ) -> AlignVerdict {
+    check_aligned_trajectory_from(
+        play_coords,
+        rec_coords,
+        recorded_count,
+        playback_pos,
+        live_gate,
+        rec_gate,
+        capture_ok,
+        max_depth_rel,
+        0,
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn check_aligned_trajectory_from(
+    play_coords: &[[f32; 3]],
+    rec_coords: &[[f32; 3]],
+    recorded_count: u32,
+    playback_pos: u32,
+    live_gate: u32,
+    rec_gate: u32,
+    capture_ok: bool,
+    max_depth_rel: u32,
+    verified_up_to: usize,
+) -> (AlignVerdict, usize) {
     if !capture_ok {
-        return AlignVerdict::CaptureFailed;
+        return (AlignVerdict::CaptureFailed, verified_up_to);
     }
     if live_gate == 0 || playback_pos <= live_gate {
-        return AlignVerdict::Pending;
+        return (AlignVerdict::Pending, verified_up_to);
     }
 
     let rec_end = (recorded_count as usize).min(rec_coords.len());
     let rec_gate = rec_gate as usize;
     let live_gate = live_gate as usize;
     if rec_gate >= rec_end || live_gate >= play_coords.len() {
-        return AlignVerdict::MissingTrajectory;
+        return (AlignVerdict::MissingTrajectory, verified_up_to);
     }
 
     let depth = (rec_end - rec_gate)
         .min(ALIGN_VERIFY_FRAMES as usize)
         .min(max_depth_rel as usize);
     if depth == 0 {
-        return AlignVerdict::MissingTrajectory;
+        return (AlignVerdict::MissingTrajectory, verified_up_to);
     }
     let play_cap = play_coords.len().saturating_sub(live_gate);
     let available = (playback_pos as usize)
@@ -89,24 +115,26 @@ pub fn check_aligned_trajectory(
         .min(play_cap)
         .min(depth);
 
-    for k in 0..available {
+    let start_k = verified_up_to.min(available);
+    for k in start_k..available {
         let p = play_coords[live_gate + k];
         let r = rec_coords[rec_gate + k];
         if !p.iter().all(|v| v.is_finite())
             || !r.iter().all(|v| v.is_finite())
             || p.map(f32::to_bits) != r.map(f32::to_bits)
         {
-            return AlignVerdict::Diverged { at: Some(k as u32) };
+            return (AlignVerdict::Diverged { at: Some(k as u32) }, k);
         }
     }
 
-    if available == depth {
+    let verdict = if available == depth {
         AlignVerdict::Matched
     } else if play_cap < depth {
         AlignVerdict::CaptureFailed
     } else {
         AlignVerdict::Pending
-    }
+    };
+    (verdict, available)
 }
 
 #[cfg(test)]

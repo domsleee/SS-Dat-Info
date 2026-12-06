@@ -5,6 +5,9 @@ pub(crate) trait Host {
     fn now(&self) -> Instant;
     fn wait(&self, d: Duration);
     fn key_is_down(&self, vk: i32) -> bool;
+    fn take_latched_global_keys(&self) -> u8 {
+        0
+    }
     fn game_pid(&self) -> Option<u32>;
     fn foreground_pid(&self) -> Option<u32>;
     fn pick_load_path(&self, level_id: u32) -> Option<PathBuf>;
@@ -25,6 +28,9 @@ impl Host for RealHost {
     }
     fn key_is_down(&self, vk: i32) -> bool {
         crate::win32::key_is_down(vk)
+    }
+    fn take_latched_global_keys(&self) -> u8 {
+        crate::win32::take_latched_global_key_edges()
     }
     fn game_pid(&self) -> Option<u32> {
         crate::win32::find_supreme_pid()

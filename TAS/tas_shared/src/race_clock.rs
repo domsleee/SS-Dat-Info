@@ -45,24 +45,58 @@ pub fn race_finish(state: &TasSharedState) -> Option<RaceFinish> {
             seconds: f32::from_bits(load_u32(&state.race_finish_time_bits)),
         }
     })?;
-    (finish.seq != 0).then_some(finish)
+    (finish.seq != 0 && finish.seconds.is_finite() && finish.seconds >= 0.0).then_some(finish)
+}
+
+pub fn hud_time_cs_from_clock(clock: Option<RaceClock>, fpu_control_word: u32) -> Option<u32> {
+    let clock = clock?;
+    clock
+        .started
+        .then(|| hud_cs(clock.seconds, extended_precision(fpu_control_word)))
 }
 
 pub fn hud_time_cs(state: &TasSharedState) -> Option<u32> {
-    let clock = race_clock(state)?;
+    let clock = race_clock(state);
     let cw = unsafe { std::ptr::read_volatile(&state.fpu_control_word) };
-    clock
-        .started
-        .then(|| hud_cs(clock.seconds, extended_precision(cw)))
+    hud_time_cs_from_clock(clock, cw)
+}
+
+const TICK_CHECKPOINT_STRIDE: u32 = 256;
+const TICK_CHECKPOINT_MAX: u32 = 70_000;
+
+fn tick_checkpoints() -> &'static [u32] {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<Vec<u32>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let entries = (TICK_CHECKPOINT_MAX / TICK_CHECKPOINT_STRIDE) as usize + 1;
+        let mut table = Vec::with_capacity(entries);
+        let mut t = 0.0f32;
+        for n in 0..=TICK_CHECKPOINT_MAX {
+            if n % TICK_CHECKPOINT_STRIDE == 0 {
+                table.push(t.to_bits());
+            }
+            t += 0.01f32;
+        }
+        table
+    })
 }
 
 pub fn ticks(seconds: f32, limit: u32) -> Option<u32> {
     if !seconds.is_finite() || seconds < 0.0 {
         return None;
     }
-    let mut t = 0.0f32;
-    for n in 0..=limit {
-        if t.to_bits() == seconds.to_bits() {
+    let target_bits = seconds.to_bits();
+    let table = tick_checkpoints();
+    let idx = table
+        .partition_point(|&bits| bits <= target_bits)
+        .saturating_sub(1);
+    let start_n = (idx as u32) * TICK_CHECKPOINT_STRIDE;
+    if start_n > limit {
+        return None;
+    }
+    let mut t = f32::from_bits(table[idx]);
+    for n in start_n..=limit {
+        if t.to_bits() == target_bits {
             return Some(n);
         }
         if t > seconds {
@@ -109,9 +143,12 @@ mod tests {
 
     #[test]
     fn ticks_invert_the_float_sum() {
-        for n in [0, 1, 2, 299, 6000, 30_000, 60_000] {
-            assert_eq!(ticks(sum(n), 65_536), Some(n), "n = {n}");
+        for n in [
+            0, 1, 2, 255, 256, 257, 299, 511, 512, 6000, 30_000, 60_000, 69_999, 70_000,
+        ] {
+            assert_eq!(ticks(sum(n), 70_000), Some(n), "n = {n}");
         }
+        assert_eq!(ticks(sum(70_500), 71_000), Some(70_500));
     }
 
     #[test]
@@ -182,5 +219,21 @@ mod tests {
             assert_eq!(hud_cs(bad, false), 0);
         }
         assert_eq!(hud_cs(f32::MAX, true), u32::MAX);
+    }
+
+    #[test]
+    fn race_finish_rejects_non_finite_and_negative_seconds() {
+        use std::sync::atomic::Ordering;
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5] {
+            let mut state = zeroed_boxed();
+            state.race_finish_tick = 100;
+            state.race_finish_time_bits = bad.to_bits();
+            state.race_finish_seq.store(2, Ordering::Relaxed);
+            assert_eq!(
+                race_finish(&state),
+                None,
+                "bad seconds {bad:?} must be rejected"
+            );
+        }
     }
 }

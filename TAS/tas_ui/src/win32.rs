@@ -372,6 +372,18 @@ pub fn install_drag_subclass(hwnd: HWND) {
     }
 }
 
+static LATCHED_GLOBAL_KEY_EDGES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn latch_global_key_edges(mask: u8) {
+    if mask != 0 {
+        LATCHED_GLOBAL_KEY_EDGES.fetch_or(mask, Ordering::Release);
+    }
+}
+
+pub fn take_latched_global_key_edges() -> u8 {
+    LATCHED_GLOBAL_KEY_EDGES.swap(0, Ordering::AcqRel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

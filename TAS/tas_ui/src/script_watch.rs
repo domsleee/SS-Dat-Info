@@ -41,10 +41,9 @@ impl ScriptWatch {
 
     pub fn poll(&mut self) -> Option<Result<Vec<InputEvent>, String>> {
         let now = Instant::now();
-        if self.changed_at.is_none()
-            && self
-                .last_poll_at
-                .is_some_and(|t| now.saturating_duration_since(t) < POLL_INTERVAL)
+        if self
+            .last_poll_at
+            .is_some_and(|t| now.saturating_duration_since(t) < POLL_INTERVAL)
         {
             return None;
         }
@@ -143,9 +142,27 @@ mod tests {
         watch.last_poll_at = None;
         assert!(watch.poll().is_none());
         watch.changed_at = Some(Instant::now() - Duration::from_secs(1));
+        watch.last_poll_at = None;
         let events = watch.poll().expect("debounced result").expect("valid");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].start, 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn poll_stays_throttled_during_debounce_window() {
+        let path = ScriptWatch::fresh_path();
+        std::fs::write(&path, "1-5 press left").unwrap();
+        let mut watch = ScriptWatch::new(path.clone(), "1-5 press left".into());
+        std::fs::write(&path, "2-8 press right\n").unwrap();
+        assert!(watch.poll().is_none());
+        assert!(watch.changed_at.is_some());
+        std::fs::write(&path, "3-9 press jump\n").unwrap();
+        assert!(watch.poll().is_none());
+        assert_eq!(
+            watch.observed, "2-8 press right\n",
+            "rapid poll inside POLL_INTERVAL during debounce must not re-read disk every frame"
+        );
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -14,7 +14,9 @@ pub struct Decoded {
 }
 
 pub fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
-    let reported = std::fs::metadata(path).map_err(|e| format!("{}", e))?.len();
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| format!("{}", e))?;
+    let reported = file.metadata().map_err(|e| format!("{}", e))?.len();
     if reported > MAX_TASREC_BYTES {
         return Err(format!(
             "Recording file too large: {} bytes (maximum {})",
@@ -22,10 +24,7 @@ pub fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
         ));
     }
     let mut data = Vec::with_capacity(reported as usize);
-    use std::io::Read;
-    std::fs::File::open(path)
-        .map_err(|e| format!("{}", e))?
-        .take(MAX_TASREC_BYTES + 1)
+    file.take(MAX_TASREC_BYTES + 1)
         .read_to_end(&mut data)
         .map_err(|e| format!("{}", e))?;
     if data.len() as u64 > MAX_TASREC_BYTES {
@@ -77,7 +76,6 @@ pub fn decode_body(
     let coords_end = coords_start
         .checked_add(coords_size)
         .ok_or_else(|| "Recording coordinate length overflow".to_string())?;
-    let mut rec_coords = vec![[0.0f32; 3]; count];
     let has_coords = if bytes.len() == coords_end {
         count > 0
     } else if bytes.len() == input_end {
@@ -87,6 +85,7 @@ pub fn decode_body(
     } else {
         return Err("Truncated rec_coords".into());
     };
+    let mut rec_coords = vec![[0.0f32; 3]; count];
     if has_coords {
         let (raw, _) = bytes[coords_start..coords_end].as_chunks::<4>();
         for (val, b) in rec_coords.iter_mut().flatten().zip(raw) {

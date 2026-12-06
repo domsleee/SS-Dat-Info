@@ -111,6 +111,7 @@ pub(crate) enum TransportState {
     Idle,
     Running {
         controller: TransportController,
+        started_at: Instant,
         deadline: Instant,
         request: ArmRequest,
         pending_resume_speed: Option<f32>,
@@ -148,8 +149,16 @@ impl TransportRuntime {
 
     pub(crate) fn cycle_poll_delay(&self) -> Duration {
         match &self.state {
-            TransportState::Running { controller, .. } if controller.needs_tight_polling() => {
-                Duration::from_millis(2)
+            TransportState::Running {
+                controller,
+                started_at,
+                ..
+            } if controller.needs_tight_polling() => {
+                if started_at.elapsed() >= Duration::from_millis(150) {
+                    Duration::from_millis(16)
+                } else {
+                    Duration::from_millis(2)
+                }
             }
             TransportState::Running { .. } if self.playback_speed > 2.0 => Duration::from_millis(8),
             _ => Duration::from_millis(16),
@@ -282,6 +291,7 @@ impl TransportRuntime {
         self.last_outcome = None;
         self.state = TransportState::Running {
             controller: TransportController::new(cfg),
+            started_at: now,
             deadline: now + CYCLE_BUDGET,
             request,
             pending_resume_speed: Some(cont_resume_speed),
@@ -305,6 +315,7 @@ impl TransportRuntime {
     ) -> Option<CycleEvent> {
         let TransportState::Running {
             controller,
+            started_at,
             deadline,
             request,
             pending_resume_speed,
@@ -313,7 +324,13 @@ impl TransportRuntime {
             return None;
         };
         let label = request.label();
-        let spin_until = host.now() + Duration::from_millis(40);
+        let spin_budget =
+            if host.now().saturating_duration_since(*started_at) < Duration::from_millis(150) {
+                Duration::from_millis(40)
+            } else {
+                Duration::ZERO
+            };
+        let spin_until = host.now() + spin_budget;
         loop {
             let Some(port) = shared.as_deref_mut() else {
                 self.state = TransportState::Idle;
@@ -468,13 +485,19 @@ mod tests {
             trajectory_ticks: u32::MAX,
         };
         transport.playback_speed = 256.0;
+        let now = Instant::now();
         transport.state = TransportState::Running {
             controller: TransportController::new(cfg),
-            deadline: Instant::now(),
+            started_at: now,
+            deadline: now + Duration::from_secs(10),
             request: req,
             pending_resume_speed: None,
         };
         assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(2));
+        if let TransportState::Running { started_at, .. } = &mut transport.state {
+            *started_at = now - Duration::from_millis(200);
+        }
+        assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(16));
 
         let mut shared = TasSharedMemoryClient::new_test_mapping();
         shared.state_mut().mode = TasMode::Off as u32;

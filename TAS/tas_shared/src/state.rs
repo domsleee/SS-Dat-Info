@@ -292,6 +292,16 @@ impl LevelCtx {
     }
 }
 
+unsafe fn read_level_id_ctx(s: *const TasSharedState) -> Option<(u32, u32, u32)> {
+    with_seqlock(&(*s).level_ctx_seq, || {
+        (
+            load_u32(std::ptr::addr_of!((*s).level_epoch)),
+            load_u32(std::ptr::addr_of!((*s).level_scan_epoch)),
+            load_u32(std::ptr::addr_of!((*s).level_id)),
+        )
+    })
+}
+
 unsafe fn read_level_ctx(s: *const TasSharedState) -> Option<LevelCtx> {
     with_seqlock(&(*s).level_ctx_seq, || LevelCtx {
         epoch: load_u32(std::ptr::addr_of!((*s).level_epoch)),
@@ -302,12 +312,13 @@ unsafe fn read_level_ctx(s: *const TasSharedState) -> Option<LevelCtx> {
 }
 
 pub fn resolved_level_id(state: &TasSharedState) -> Option<u32> {
-    unsafe { read_level_ctx(state) }?.resolved_id()
+    let (epoch, scan_epoch, id) = unsafe { read_level_id_ctx(state) }?;
+    (epoch == scan_epoch).then_some(id)
 }
 
 pub fn resolved_level_id_with_epoch(state: &TasSharedState) -> Option<(u32, u32)> {
-    let ctx = unsafe { read_level_ctx(state) }?;
-    Some((ctx.resolved_id()?, ctx.epoch))
+    let (epoch, scan_epoch, id) = unsafe { read_level_id_ctx(state) }?;
+    (epoch == scan_epoch).then_some((id, epoch))
 }
 
 pub fn level_context(state: &TasSharedState) -> Option<(u32, String)> {

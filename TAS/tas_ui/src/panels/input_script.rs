@@ -32,25 +32,34 @@ fn key_mask() -> u8 {
 
 pub fn runs_from_log(log: &[u8], recorded_count: u32) -> Vec<InputEvent> {
     let n = (recorded_count as usize).min(log.len());
+    let all_mask = key_mask();
+    let mut starts: [Option<u32>; 6] = [None; 6];
     let mut out = Vec::new();
-    for &(bit, ..) in ALL {
-        let mut start: Option<u32> = None;
-        for (t, &mask) in log.iter().enumerate().take(n) {
-            let on = mask & bit != 0;
-            match (on, start) {
-                (true, None) => start = Some(t as u32),
-                (false, Some(s)) => {
-                    out.push(InputEvent {
-                        bit,
-                        start: s,
-                        end: t as u32,
-                    });
-                    start = None;
-                }
-                _ => {}
+    let mut prev_mask = 0u8;
+    for (t, &raw) in log.iter().enumerate().take(n) {
+        let mask = raw & all_mask;
+        if mask == prev_mask {
+            continue;
+        }
+        let changed = mask ^ prev_mask;
+        prev_mask = mask;
+        for (i, &(bit, ..)) in ALL.iter().enumerate() {
+            if changed & bit == 0 {
+                continue;
+            }
+            if mask & bit != 0 {
+                starts[i] = Some(t as u32);
+            } else if let Some(s) = starts[i].take() {
+                out.push(InputEvent {
+                    bit,
+                    start: s,
+                    end: t as u32,
+                });
             }
         }
-        if let Some(s) = start {
+    }
+    for (i, &(bit, ..)) in ALL.iter().enumerate() {
+        if let Some(s) = starts[i] {
             out.push(InputEvent {
                 bit,
                 start: s,

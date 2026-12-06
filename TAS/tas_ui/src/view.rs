@@ -8,6 +8,29 @@ use crate::theme;
 use crate::ui_log::UiLog;
 use crate::{editor, script_watch, TasApp};
 
+struct TimerAnchorCache {
+    count: u32,
+    level: Option<String>,
+    from_start_line: bool,
+    prefix_len: usize,
+    prefix_crc: u32,
+    anchor: u32,
+}
+
+fn coords_prefix_crc(coords: &[[f32; 3]], len: usize) -> u32 {
+    let n = len.min(coords.len());
+    if n == 0 {
+        return 0;
+    }
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            coords.as_ptr() as *const u8,
+            n * std::mem::size_of::<[f32; 3]>(),
+        )
+    };
+    crc32fast::hash(bytes)
+}
+
 pub(crate) struct View {
     pub(crate) timeline: TimelineView,
     pub(crate) continue_from_frame: u32,
@@ -17,7 +40,7 @@ pub(crate) struct View {
     pub(crate) show_shortcuts: bool,
     pub(crate) timeline_hovered: bool,
     pub(crate) timeline_scroll_lock_until: f64,
-    timer_anchor_cache: Option<(u32, Option<String>, u32, u32)>,
+    timer_anchor_cache: Option<TimerAnchorCache>,
 }
 
 impl Default for View {
@@ -236,27 +259,40 @@ impl TasApp {
             self.view.timer_anchor_cache = None;
             return 0;
         }
-        let effective_level = timeline_level.or(crate::level::resolved_level_code(state));
+        let effective_level = timeline_level.or_else(|| crate::level::resolved_level_code(state));
         let n = (count as usize).min(state.rec_coords.len());
-        let mut hasher = crc32fast::Hasher::new();
-        for coord in &state.rec_coords[..n] {
-            for &axis in coord {
-                hasher.update(&axis.to_bits().to_le_bytes());
+        if let Some(ref cached) = self.view.timer_anchor_cache {
+            if cached.level.as_deref() == effective_level {
+                let prefix_matches = if cached.from_start_line {
+                    n >= cached.prefix_len
+                        && coords_prefix_crc(&state.rec_coords, cached.prefix_len)
+                            == cached.prefix_crc
+                } else {
+                    cached.count == count
+                        && coords_prefix_crc(&state.rec_coords, cached.prefix_len)
+                            == cached.prefix_crc
+                };
+                if prefix_matches {
+                    return cached.anchor;
+                }
             }
         }
-        let coords_crc = hasher.finalize();
-        if let Some((c, ref lvl, crc, anchor)) = self.view.timer_anchor_cache {
-            if c == count && lvl.as_deref() == effective_level && crc == coords_crc {
-                return anchor;
-            }
-        }
-        let anchor = timeline::game_timer_anchor(state, effective_level);
-        self.view.timer_anchor_cache = Some((
+        let (anchor, from_start_line, prefix_len) = if let Some(t) =
+            crate::start_line::start_cross_tick(&state.rec_coords, count, effective_level)
+        {
+            (t, true, (t as usize + 1).min(n))
+        } else {
+            let a = tas_shared::align::detect_first_moving(&state.rec_coords, count).unwrap_or(0);
+            (a, false, n)
+        };
+        self.view.timer_anchor_cache = Some(TimerAnchorCache {
             count,
-            effective_level.map(str::to_owned),
-            coords_crc,
+            level: effective_level.map(str::to_owned),
+            from_start_line,
+            prefix_len,
+            prefix_crc: coords_prefix_crc(&state.rec_coords, prefix_len),
             anchor,
-        ));
+        });
         anchor
     }
 
@@ -353,8 +389,8 @@ impl TasApp {
                                     .speed(2.0),
                             )
                             .on_hover_text(
-                                "CONT catch-up replay speed (up to ×1024; DLL runs up to \
-                                 512 ticks per frame during fast-forward).",
+                                "CONT catch-up replay speed (up to ×256; DLL runs up to \
+                                 256 ticks per frame during fast-forward).",
                             );
                         });
                     });
@@ -681,15 +717,25 @@ impl TasApp {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label("Undo cap:");
-                                let mut cap = self.settings.history_cap as u32;
-                                if ui
+                                let draft_id = ui.id().with("history_cap_draft");
+                                let mut cap = ui
+                                    .data(|d| d.get_temp::<u32>(draft_id))
+                                    .unwrap_or(self.settings.history_cap as u32);
+                                let resp = ui
                                     .add(egui::DragValue::new(&mut cap).range(10..=2000).speed(2.0))
                                     .on_hover_text(
                                         "Max UNPINNED entries kept. Pinned + current \
-                                     entries are always kept, so the total can exceed this.",
-                                    )
-                                    .changed()
-                                {
+                                         entries are always kept, so the total can exceed this.",
+                                    );
+                                if resp.dragged() || resp.has_focus() {
+                                    ui.data_mut(|d| d.insert_temp(draft_id, cap));
+                                } else {
+                                    ui.data_mut(|d| d.remove::<u32>(draft_id));
+                                }
+                                let committed = resp.drag_stopped()
+                                    || resp.lost_focus()
+                                    || (resp.changed() && !resp.dragged() && !resp.has_focus());
+                                if committed && cap.max(1) as usize != self.settings.history_cap {
                                     self.settings.history_cap = cap.max(1) as usize;
                                     self.history.list.set_capacity(self.settings.history_cap);
                                 }
@@ -1020,10 +1066,12 @@ impl TasApp {
         let cycle_ticking = self.conn.ticking_within(self.host.now(), 400);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let refresh_ms = if minimized {
-            if self.conn.shared.is_some() {
-                60
-            } else {
+            if self.conn.shared.is_none() {
                 500
+            } else if mode_active {
+                100
+            } else {
+                250
             }
         } else if mode_active {
             33

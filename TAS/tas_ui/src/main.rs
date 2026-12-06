@@ -102,15 +102,16 @@ fn main() -> eframe::Result {
                 ];
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(8));
-                    let mut edge = false;
+                    let mut mask = 0u8;
                     for i in 0..5 {
                         let down = win32::key_is_down(vks[i]);
                         if down && !prev[i] {
-                            edge = true;
+                            mask |= 1u8 << i;
                         }
                         prev[i] = down;
                     }
-                    if edge {
+                    if mask != 0 {
+                        win32::latch_global_key_edges(mask);
                         wakeup_ctx.request_repaint();
                     }
                 }
@@ -441,6 +442,7 @@ mod tests {
                     input_model: tas_shared::TAS_INPUT_MODEL_INJECTED,
                     trajectory_ticks: u32::MAX,
                 }),
+                started_at: std::time::Instant::now(),
                 deadline: std::time::Instant::now(),
                 request,
                 pending_resume_speed: None,

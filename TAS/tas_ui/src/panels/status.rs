@@ -276,7 +276,9 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
     let vz = state.velocity_z as f64;
     let speed_kmh = (vx * vx + vy * vy + vz * vz).sqrt() * 360.0;
     let race_clock = tas_shared::race_clock::race_clock(state);
-    let race_cs = tas_shared::race_clock::hud_time_cs(state).unwrap_or(u32::MAX);
+    let fpu_cw = unsafe { std::ptr::read_volatile(&state.fpu_control_word) };
+    let race_cs =
+        tas_shared::race_clock::hud_time_cs_from_clock(race_clock, fpu_cw).unwrap_or(u32::MAX);
     let hud_clock = format_hud_clock(race_cs);
     let clock_text = hud_clock.as_deref().unwrap_or("--:--.--");
     let clock_color = if hud_clock.is_some() && props.finished_at_tick.is_some() {
@@ -314,7 +316,9 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
                                 .size(15.5)
                                 .color(clock_color),
                         )
-                        .on_hover_text(clock_hover());
+                        .on_hover_ui(|ui| {
+                            ui.label(clock_hover());
+                        });
                     },
                 );
                 if let Some(t) = props.finished_at_tick {
@@ -443,7 +447,9 @@ pub fn status_card(ui: &mut egui::Ui, state: &TasSharedState, props: &StatusProp
                                         .size(25.0)
                                         .color(clock_color),
                                 )
-                                .on_hover_text(clock_hover());
+                                .on_hover_ui(|ui| {
+                                    ui.label(clock_hover());
+                                });
                             },
                         );
                         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {

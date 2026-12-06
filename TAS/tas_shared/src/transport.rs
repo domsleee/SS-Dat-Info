@@ -1,4 +1,4 @@
-use crate::align::{check_aligned_trajectory, AlignVerdict};
+use crate::align::{check_aligned_trajectory_from, AlignVerdict};
 use crate::owner::OwnerAnswer;
 use crate::{TasCommand, TasMode, TAS_OWNER_ACQUIRE, TAS_OWNER_RELEASE};
 
@@ -93,6 +93,7 @@ pub struct TransportController {
     retries_used: u32,
     completed_via: CompletedVia,
     arm_generation_at_arm: u32,
+    verified_frames: usize,
     owner_seq: u32,
     owned: bool,
 }
@@ -105,6 +106,7 @@ impl TransportController {
             retries_used: 0,
             completed_via: CompletedVia::Unjudged,
             arm_generation_at_arm: 0,
+            verified_frames: 0,
             owner_seq: 0,
             owned: false,
         }
@@ -215,6 +217,7 @@ impl TransportController {
                 port.set_gate_align_rec(self.cfg.gate_align_rec);
                 port.set_input_model(self.cfg.input_model);
                 self.arm_generation_at_arm = port.arm_generation();
+                self.verified_frames = 0;
                 port.send_command(self.cfg.arm.command());
                 self.phase = if self.cfg.gate_align_rec > 0 {
                     Phase::Watch
@@ -239,7 +242,6 @@ impl TransportController {
                 }
             }
             Phase::Watch => {
-                port.set_playback_speed(self.cfg.speed);
                 if port.arm_generation() == self.arm_generation_at_arm {
                     return StepOutcome::InProgress;
                 }
@@ -295,7 +297,7 @@ impl TransportController {
                     return self.finish(CompletedVia::Unjudged);
                 }
                 let max_depth_rel = judge_end - self.cfg.gate_align_rec;
-                let verdict = check_aligned_trajectory(
+                let (verdict, verified) = check_aligned_trajectory_from(
                     port.play_coords(),
                     port.rec_coords(),
                     port.recorded_count(),
@@ -304,7 +306,9 @@ impl TransportController {
                     self.cfg.gate_align_rec,
                     port.capture_ok(),
                     max_depth_rel,
+                    self.verified_frames,
                 );
+                self.verified_frames = verified;
                 match verdict {
                     AlignVerdict::Pending if replay_ended => self.reroll(
                         port,

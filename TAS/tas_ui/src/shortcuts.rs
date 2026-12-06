@@ -56,8 +56,10 @@ impl TasApp {
             win32::VK_F12,
         ]
         .map(|vk| self.host.key_is_down(vk));
+        let latched = self.host.take_latched_global_keys();
+        let polled = compute_global_key_edges(now, &mut self.view.prev_global_keys);
         let [f8, f9, f10, f11, f12] =
-            compute_global_key_edges(now, &mut self.view.prev_global_keys);
+            std::array::from_fn(|i| polled[i] || (latched & (1u8 << i)) != 0);
         if !(f8 || f9 || f10 || f11 || f12) {
             return Vec::new();
         }

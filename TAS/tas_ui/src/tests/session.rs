@@ -211,3 +211,94 @@ fn cached_timer_anchor_invalidates_when_coords_change_with_same_count() {
     }
     assert_eq!(app.cached_timer_anchor(None), 4);
 }
+
+#[test]
+#[ignore]
+fn perf_hot_paths_measurement() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    fn report(name: &str, samples_ns: &mut [u128]) {
+        samples_ns.sort_unstable();
+        let min = samples_ns[0] as f64 / 1000.0;
+        let med = samples_ns[samples_ns.len() / 2] as f64 / 1000.0;
+        let p95 = samples_ns[(samples_ns.len() * 95) / 100] as f64 / 1000.0;
+        let max = samples_ns[samples_ns.len() - 1] as f64 / 1000.0;
+        println!(
+            "BENCH {name}: n={} min={min:.2}us median={med:.2}us p95={p95:.2}us max={max:.2}us",
+            samples_ns.len()
+        );
+    }
+
+    let mut app = idle_in_level_app(65_536);
+    {
+        let s = app.conn.shared.as_mut().unwrap().state_mut();
+        s.level_id = 0;
+        s.level_epoch = 1;
+        s.level_scan_epoch = 1;
+        for i in 0..65_536 {
+            let z = if i < 450 {
+                53.6
+            } else {
+                53.6 + (i - 450) as f32 * 0.25
+            };
+            s.rec_coords[i] = [519.2, -1401.6, z];
+            s.input_log[i] = match i % 29 {
+                0..=9 => 0x01,
+                10..=14 => 0x05,
+                15..=22 => 0x02,
+                _ => 0x10,
+            };
+        }
+    }
+
+    let _ = app.cached_timer_anchor(Some("FE"));
+    let mut samples = Vec::with_capacity(100);
+    for _ in 0..100 {
+        let t0 = Instant::now();
+        let anchor = app.cached_timer_anchor(Some("FE"));
+        samples.push(t0.elapsed().as_nanos());
+        black_box(anchor);
+    }
+    report("cached_timer_anchor_steady_65k", &mut samples);
+
+    samples.clear();
+    for step in 0..100u32 {
+        app.conn.shared.as_mut().unwrap().state_mut().recorded_count = 60_000 + step;
+        let t0 = Instant::now();
+        let anchor = app.cached_timer_anchor(Some("FE"));
+        samples.push(t0.elapsed().as_nanos());
+        black_box(anchor);
+    }
+    report("cached_timer_anchor_rec_growing_60k", &mut samples);
+
+    let sum_60k = (0..60_000u32).fold(0.0f32, |t, _| t + 0.01f32);
+    samples.clear();
+    for _ in 0..100 {
+        let t0 = Instant::now();
+        let ticks = tas_shared::race_clock::ticks(black_box(sum_60k), 70_000);
+        samples.push(t0.elapsed().as_nanos());
+        black_box(ticks);
+    }
+    report("race_clock_ticks_60k", &mut samples);
+
+    let log_copy = app.conn.shared.as_ref().unwrap().state().input_log;
+    samples.clear();
+    for _ in 0..100 {
+        let t0 = Instant::now();
+        let runs = crate::panels::input_script::runs_from_log(black_box(&log_copy), 65_536);
+        samples.push(t0.elapsed().as_nanos());
+        black_box(runs);
+    }
+    report("runs_from_log_65k", &mut samples);
+
+    let state_ref = app.conn.shared.as_ref().unwrap().state();
+    samples.clear();
+    for _ in 0..200 {
+        let t0 = Instant::now();
+        let id = tas_shared::resolved_level_id(black_box(state_ref));
+        samples.push(t0.elapsed().as_nanos());
+        black_box(id);
+    }
+    report("resolved_level_id", &mut samples);
+}

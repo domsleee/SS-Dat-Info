@@ -151,31 +151,64 @@ impl RecordingFile {
         recovery_session: Option<RecoverySessionContext>,
     ) -> Result<Vec<u8>, String> {
         let recorded_count = unsafe { std::ptr::read_volatile(&state.recorded_count) };
+        let resolved_identity = identity
+            .cloned()
+            .unwrap_or_else(|| IdentityStamps::from_live(state));
+        Self::encode_slices(
+            state.version,
+            recorded_count,
+            &state.input_log,
+            &state.rec_coords,
+            &resolved_identity,
+            recovery_session,
+        )
+    }
+
+    pub(super) fn encode_snapshot(
+        snapshot: &super::RecordingSnapshot,
+        identity: &IdentityStamps,
+        recovery_session: Option<RecoverySessionContext>,
+    ) -> Result<Vec<u8>, String> {
+        Self::encode_slices(
+            0,
+            snapshot.recorded_count,
+            &snapshot.input_log,
+            &snapshot.rec_coords,
+            identity,
+            recovery_session,
+        )
+    }
+
+    fn encode_slices(
+        version: u32,
+        recorded_count: u32,
+        input_log: &[u8],
+        rec_coords: &[[f32; 3]],
+        identity: &IdentityStamps,
+        recovery_session: Option<RecoverySessionContext>,
+    ) -> Result<Vec<u8>, String> {
         let count = recorded_count as usize;
         if count == 0 {
             return Err("Nothing recorded".into());
         }
-        if count > TAS_MAX_TICKS {
+        if count > TAS_MAX_TICKS || count > input_log.len() || count > rec_coords.len() {
             return Err(format!("Recording too long: {} ticks", count));
         }
 
         let mut meta = RecordingMetadata {
-            version: state.version,
+            version,
             recorded_count,
             timestamp: chrono::Local::now().to_rfc3339(),
             recovery_session,
             ..Default::default()
         };
-        identity
-            .cloned()
-            .unwrap_or_else(|| IdentityStamps::from_live(state))
-            .apply_to_metadata(&mut meta);
+        identity.apply_to_metadata(&mut meta);
 
         let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| format!("{}", e))?;
         tas_codec::encode(
             meta_json.as_bytes(),
-            &state.input_log[..count],
-            &state.rec_coords[..count],
+            &input_log[..count],
+            &rec_coords[..count],
         )
     }
 

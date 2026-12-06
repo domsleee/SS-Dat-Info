@@ -11,7 +11,7 @@ use crate::state::{
 
 pub fn menu_doc(state: &TasSharedState) -> Option<String> {
     let bytes = with_seqlock(&state.menu_seq, || {
-        let mut v = Vec::new();
+        let mut v = Vec::with_capacity(256);
         for i in 0..TAS_MENU_DOC_MAX {
             let b = unsafe { load_u8(&state.menu_doc[i]) };
             if b == 0 {
@@ -24,7 +24,7 @@ pub fn menu_doc(state: &TasSharedState) -> Option<String> {
     if bytes.is_empty() || bytes.iter().any(|&c| !(0x20..0x7f).contains(&c)) {
         return None;
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    String::from_utf8(bytes).ok()
 }
 
 pub fn menu_command_kind(name: &str) -> Option<u32> {

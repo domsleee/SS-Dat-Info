@@ -4,50 +4,52 @@ use tas_shared::{TasSharedState, TAS_MAX_TICKS};
 #[derive(Clone)]
 pub struct RecordingSnapshot {
     pub recorded_count: u32,
-    pub(crate) input_log: Box<[u8; TAS_MAX_TICKS]>,
-    pub(crate) rec_coords: Box<[[f32; 3]; TAS_MAX_TICKS]>,
+    pub(crate) input_log: Box<[u8]>,
+    pub(crate) rec_coords: Box<[[f32; 3]]>,
 }
 
 impl RecordingSnapshot {
     pub fn from_state(state: &TasSharedState) -> Self {
-        let mut snap = Self::new_empty();
-        snap.capture_from(state);
-        snap
-    }
-
-    pub(super) fn new_empty() -> Self {
+        let count = (state.recorded_count as usize).min(TAS_MAX_TICKS);
         Self {
-            recorded_count: 0,
-            input_log: vec![0u8; TAS_MAX_TICKS]
-                .into_boxed_slice()
-                .try_into()
-                .unwrap(),
-            rec_coords: vec![[0.0f32; 3]; TAS_MAX_TICKS]
-                .into_boxed_slice()
-                .try_into()
-                .unwrap(),
+            recorded_count: count as u32,
+            input_log: state.input_log[..count].to_vec().into_boxed_slice(),
+            rec_coords: state.rec_coords[..count].to_vec().into_boxed_slice(),
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn new_empty() -> Self {
+        Self {
+            recorded_count: 0,
+            input_log: vec![0u8; TAS_MAX_TICKS].into_boxed_slice(),
+            rec_coords: vec![[0.0f32; 3]; TAS_MAX_TICKS].into_boxed_slice(),
+        }
+    }
+
+    #[cfg(test)]
     fn capture_from(&mut self, state: &TasSharedState) {
-        let count = (state.recorded_count as usize).min(TAS_MAX_TICKS);
-        self.recorded_count = count as u32;
-        self.input_log[..count].copy_from_slice(&state.input_log[..count]);
-        self.rec_coords[..count].copy_from_slice(&state.rec_coords[..count]);
+        *self = Self::from_state(state);
     }
 
     pub fn restore_to(&self, state: &mut TasSharedState) {
-        let count = self.recorded_count as usize;
-        state.recorded_count = self.recorded_count;
+        let count = (self.recorded_count as usize)
+            .min(self.input_log.len())
+            .min(self.rec_coords.len())
+            .min(TAS_MAX_TICKS);
+        state.recorded_count = count as u32;
         state.input_log[..count].copy_from_slice(&self.input_log[..count]);
         state.input_log[count..].fill(0);
         state.rec_coords[..count].copy_from_slice(&self.rec_coords[..count]);
     }
 
     pub(super) fn to_persisted(&self) -> PersistedSnapshot {
-        let count = self.recorded_count as usize;
+        let count = (self.recorded_count as usize)
+            .min(self.input_log.len())
+            .min(self.rec_coords.len())
+            .min(TAS_MAX_TICKS);
         PersistedSnapshot {
-            recorded_count: self.recorded_count,
+            recorded_count: count as u32,
             input_log: self.input_log[..count].to_vec(),
             rec_coords: self.rec_coords[..count].to_vec(),
         }
@@ -55,12 +57,11 @@ impl RecordingSnapshot {
 
     pub(super) fn from_persisted(persisted: PersistedSnapshot) -> Result<Self, String> {
         persisted.validate()?;
-        let count = persisted.recorded_count as usize;
-        let mut snap = RecordingSnapshot::new_empty();
-        snap.recorded_count = persisted.recorded_count;
-        snap.input_log[..count].copy_from_slice(&persisted.input_log);
-        snap.rec_coords[..count].copy_from_slice(&persisted.rec_coords);
-        Ok(snap)
+        Ok(Self {
+            recorded_count: persisted.recorded_count,
+            input_log: persisted.input_log.into_boxed_slice(),
+            rec_coords: persisted.rec_coords.into_boxed_slice(),
+        })
     }
 }
 

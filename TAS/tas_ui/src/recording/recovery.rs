@@ -166,10 +166,8 @@ impl RecoveryWriteJob {
         {
             return Err("Recovery session does not match its recording".into());
         }
-        let mut state = tas_shared::zeroed_boxed();
-        self.snapshot.restore_to(&mut state);
         let identity = self.session.stamps.clone();
-        let bytes = RecordingFile::encode(&state, Some(&identity), Some(self.session))?;
+        let bytes = RecordingFile::encode_snapshot(&self.snapshot, &identity, Some(self.session))?;
         tas_codec::save_atomic(&self.recording_path, &bytes)
     }
 }

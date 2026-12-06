@@ -370,15 +370,19 @@ impl TasApp {
             return;
         }
 
+        let mut pid = None;
         if self.conn.shared.is_some() {
-            let pid = self.host.game_pid();
+            pid = self.host.game_pid();
             self.on_game_pid_observed(pid);
             if let Some(pid) = pid {
                 self.conn.poll_crash_record(pid, &mut self.log_lines);
             }
         }
 
-        if self.conn.stale_check_due() && self.host.game_pid().is_none() {
+        if self.conn.stale_check_due()
+            && pid.is_none()
+            && (self.conn.shared.is_some() || self.host.game_pid().is_none())
+        {
             self.disconnect_from_dead_game();
         }
     }
@@ -582,20 +586,28 @@ impl TasApp {
         self.show_game_exit_banner(ctx);
         self.show_log_panel(ctx);
         if self.show_connection_error(ctx) {
+            let prev_panels = (self.settings.show_history, self.settings.show_log);
             let mut shortcut_actions = self.handle_shortcuts_with_focus(ctx, had_keyboard_focus);
             shortcut_actions.extend(self.poll_global_shortcuts());
             for cmd in shortcut_actions {
                 self.apply_transport_action(cmd);
+            }
+            if (self.settings.show_history, self.settings.show_log) != prev_panels {
+                ctx.request_repaint();
             }
             return;
         }
 
         let connected = self.conn.shared.is_some();
         if !connected {
+            let prev_panels = (self.settings.show_history, self.settings.show_log);
             let mut shortcut_actions = self.handle_shortcuts_with_focus(ctx, had_keyboard_focus);
             shortcut_actions.extend(self.poll_global_shortcuts());
             for cmd in shortcut_actions {
                 self.apply_transport_action(cmd);
+            }
+            if (self.settings.show_history, self.settings.show_log) != prev_panels {
+                ctx.request_repaint();
             }
             return;
         }
@@ -752,7 +764,11 @@ impl TasApp {
                 return;
             }
             let mode = shared.mode_volatile();
-            shared.state_mut().playback_speed = self.transport.speed_to_assert(mode);
+            let target = self.transport.speed_to_assert(mode);
+            let state = shared.state_mut();
+            if state.playback_speed.to_bits() != target.to_bits() {
+                state.playback_speed = target;
+            }
         }
     }
 

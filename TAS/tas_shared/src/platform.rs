@@ -242,7 +242,9 @@ impl transport::TransportPort for TasSharedMemoryClient {
         self.reset_restart_state();
     }
     fn playback_pos(&self) -> u32 {
-        self.playback_pos_volatile()
+        let pos = self.playback_pos_volatile();
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        pos
     }
     fn play_coords(&self) -> &[[f32; 3]] {
         &self.state().play_coords[..]
@@ -251,10 +253,14 @@ impl transport::TransportPort for TasSharedMemoryClient {
         &self.state().rec_coords[..]
     }
     fn recorded_count(&self) -> u32 {
-        self.recorded_count_volatile()
+        let count = self.recorded_count_volatile();
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        count
     }
     fn gate_index(&self) -> u32 {
-        unsafe { std::ptr::read_volatile(&self.state().gate_index) }
+        let gate = unsafe { std::ptr::read_volatile(&self.state().gate_index) };
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        gate
     }
     fn set_continue_from_frame(&mut self, frame: u32) {
         unsafe {
@@ -278,12 +284,17 @@ impl transport::TransportPort for TasSharedMemoryClient {
         }
     }
     fn arm_generation(&self) -> u32 {
-        unsafe { std::ptr::read_volatile(&self.state().arm_generation) }
+        let gen = unsafe { std::ptr::read_volatile(&self.state().arm_generation) };
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        gen
     }
     fn capture_ok(&self) -> bool {
-        unsafe { std::ptr::read_volatile(&self.state().capture_ok) != 0 }
+        let ok = unsafe { std::ptr::read_volatile(&self.state().capture_ok) != 0 };
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        ok
     }
     fn approve_cont_splice(&mut self) {
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
         unsafe {
             std::ptr::write_volatile(std::ptr::addr_of_mut!((*self.ptr).cont_splice_approved), 1)
         }

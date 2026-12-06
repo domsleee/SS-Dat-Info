@@ -50,7 +50,7 @@ pub fn format_game_time(tick: u32, timer_anchor: u32) -> String {
 }
 
 pub fn game_timer_anchor(state: &TasSharedState, take_level: Option<&str>) -> u32 {
-    let level = take_level.or(crate::level::resolved_level_code(state));
+    let level = take_level.or_else(|| crate::level::resolved_level_code(state));
     crate::start_line::start_cross_tick(&state.rec_coords, state.recorded_count, level)
         .or_else(|| tas_shared::align::detect_first_moving(&state.rec_coords, state.recorded_count))
         .unwrap_or(0)
@@ -122,7 +122,7 @@ impl TimelineView {
         }
         let shrank = total < self.last_total;
         self.last_total = total;
-        if shrank && total < self.span() {
+        if shrank && (total < self.span() || self.start >= total) {
             self.chosen = false;
         }
         if !self.chosen {
@@ -945,11 +945,13 @@ pub fn show(
             if let Some(pos) = pos {
                 let rel = ((pos.x - bar_left) / bar_width).clamp(0.0, 1.0);
                 let frame = (view.start + (rel * span_f).round() as u32).min(total);
-                *continue_from = frame;
-                outcome.continue_changed = true;
-                continue_tick = frame.min(total);
-                cont_badge_rect = badge_for_tick(continue_tick);
-                ui.ctx().request_repaint();
+                if frame != *continue_from || ruler_resp.clicked() {
+                    *continue_from = frame;
+                    outcome.continue_changed = true;
+                    continue_tick = frame.min(total);
+                    cont_badge_rect = badge_for_tick(continue_tick);
+                    ui.ctx().request_repaint();
+                }
             }
         } else if !block_gesture
             && (response.clicked()
@@ -959,11 +961,13 @@ pub fn show(
                 if open_lane_space(pos, lanes, &block_rects) {
                     if let Some(tick) = lane_tick(pos, lanes, view.start, span_f) {
                         let frame = tick.min(total);
-                        *continue_from = frame;
-                        outcome.continue_changed = true;
-                        continue_tick = frame.min(total);
-                        cont_badge_rect = badge_for_tick(continue_tick);
-                        ui.ctx().request_repaint();
+                        if frame != *continue_from || response.clicked() {
+                            *continue_from = frame;
+                            outcome.continue_changed = true;
+                            continue_tick = frame.min(total);
+                            cont_badge_rect = badge_for_tick(continue_tick);
+                            ui.ctx().request_repaint();
+                        }
                     }
                 }
             }
@@ -1423,19 +1427,37 @@ fn paint_runs(
 ) {
     let span = (win_end.saturating_sub(win_start)).max(1) as f32;
     let x = |t: u32| lane.left() + (t - win_start) as f32 / span * lane.width();
+    let mut pending: Option<(f32, f32)> = None;
     for run in runs.iter().filter(|r| r.bit == bit) {
         let (start, end) = (run.start.max(win_start), run.end.min(win_end));
         if start < end {
             let sx = x(start);
-            painter.rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(sx, lane.top()),
-                    egui::vec2((x(end) - sx).max(1.5), lane.height()),
-                ),
-                1.5,
-                color,
-            );
+            let ex = sx + (x(end) - sx).max(1.5);
+            match pending {
+                Some((ps, pe)) if sx <= pe + 0.5 => {
+                    pending = Some((ps, pe.max(ex)));
+                }
+                Some((ps, pe)) => {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(ps, lane.top()),
+                            egui::pos2(pe, lane.bottom()),
+                        ),
+                        1.5,
+                        color,
+                    );
+                    pending = Some((sx, ex));
+                }
+                None => pending = Some((sx, ex)),
+            }
         }
+    }
+    if let Some((ps, pe)) = pending {
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(ps, lane.top()), egui::pos2(pe, lane.bottom())),
+            1.5,
+            color,
+        );
     }
 }
 
@@ -2182,5 +2204,91 @@ mod tests {
         assert_ne!(h.edit.work, before);
         h.frame(vec![]);
         assert_eq!(h.edit.work, before);
+    }
+
+    #[test]
+    fn clamp_does_not_strand_viewport_past_end_of_shorter_take() {
+        let mut view = TimelineView::chosen(4000, 4500);
+        view.clamp(10_000);
+        assert_eq!((view.start, view.end), (4000, 4500));
+        view.clamp(1_000);
+        assert!(
+            view.start < 1_000,
+            "viewport [{}, {}] stranded past shorter take length 1000",
+            view.start,
+            view.end
+        );
+    }
+
+    #[test]
+    fn stationary_ruler_drag_does_not_spin_repaint() {
+        let mut h = Harness::new();
+        h.frame(vec![]);
+        let block = h.left_block();
+        let ruler_y = block.top() - RULER_HEIGHT * 0.5;
+        let press = egui::pos2(block.center().x, ruler_y);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let run_at = |h: &mut Harness, time: f64, events: Vec<egui::Event>| {
+            let mut result = TimelineOutcome::default();
+            let output = h.ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        result = show(
+                            ui,
+                            &h.state,
+                            None,
+                            &mut h.view,
+                            &mut h.from,
+                            &mut h.edit,
+                            &TimelineProps::default(),
+                        );
+                    });
+                },
+            );
+            (result, output)
+        };
+        run_at(
+            &mut h,
+            1.0,
+            vec![egui::Event::PointerMoved(press), button(press, true)],
+        );
+        let (first_drag, _) = run_at(&mut h, 2.0, vec![]);
+        assert!(first_drag.continue_changed && h.from > 0);
+        for step in 3..=5 {
+            let (out, _) = run_at(&mut h, step as f64, vec![]);
+            assert!(
+                !out.continue_changed,
+                "stationary hold on ruler must not mark continue_changed every frame"
+            );
+        }
+        let (hold_out, hold_full) = run_at(&mut h, 6.0, vec![]);
+        assert!(
+            !hold_out.continue_changed,
+            "stationary hold on ruler must not mark continue_changed every frame"
+        );
+        let repaint_delay = hold_full
+            .viewport_output
+            .values()
+            .next()
+            .map(|v| v.repaint_delay)
+            .unwrap_or(std::time::Duration::MAX);
+        assert!(
+            repaint_delay > std::time::Duration::ZERO,
+            "stationary hold on ruler must not request an immediate repaint loop (got {repaint_delay:?})"
+        );
     }
 }
