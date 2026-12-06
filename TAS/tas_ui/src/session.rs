@@ -265,12 +265,12 @@ impl TasApp {
         &mut self,
         snapshot: &recording::RecordingSnapshot,
         recorded_count: u32,
-    ) {
+    ) -> bool {
         let Some(take) = self
             .session
             .complete(snapshot, recorded_count, || self.conn.live_level_code())
         else {
-            return;
+            return false;
         };
         let pushed = self.history.list.push_completed_session(
             snapshot.clone(),
@@ -285,16 +285,17 @@ impl TasApp {
                  recovering its checkpoint instead",
                 take.session_label
             ));
-            if self
+            let recovered = self
                 .history
-                .recover_pending_checkpoint_matching(Some(take.owner.owner()), &mut self.log_lines)
-            {
+                .recover_pending_checkpoint_matching(Some(take.owner.owner()), &mut self.log_lines);
+            if recovered {
                 self.history
                     .clear_recovery_after_durable_persist(self.host.now(), &mut self.log_lines);
             }
-            return;
+            return recovered;
         }
         self.history
             .clear_recovery_after_durable_persist(self.host.now(), &mut self.log_lines);
+        true
     }
 }

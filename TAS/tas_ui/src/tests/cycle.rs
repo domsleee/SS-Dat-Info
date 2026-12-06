@@ -203,3 +203,33 @@ fn refused_replacement_arm_keeps_running_cont_and_catchup_intact() {
     );
     assert_eq!(app.transport.resume_speed, Some(1.0));
 }
+
+#[test]
+fn foreign_owner_playback_speed_is_never_overwritten_and_restart_cancels_cycle() {
+    let mut app = idle_in_level_app(200);
+    {
+        let state = app.conn.shared.as_mut().unwrap().state_mut();
+        state.owner_pid = std::process::id().wrapping_add(1).max(1);
+        state.playback_speed = 16.0;
+    }
+    app.transport.playback_speed = 0.5;
+    app.assert_playback_speed();
+    assert_eq!(
+        app.conn.shared.as_ref().unwrap().state().playback_speed,
+        16.0,
+        "foreign controller's playback speed must not be overwritten"
+    );
+
+    app.queue_restart_then(TasCommand::ArmPlay);
+    assert!(app.transport.is_running());
+    assert_eq!(
+        app.conn.shared.as_ref().unwrap().state().playback_speed,
+        16.0,
+        "unowned start must not overwrite playback speed before acquisition"
+    );
+    app.send_action_command(TasCommand::Restart);
+    assert!(
+        !app.transport.is_running(),
+        "direct Restart must cancel any running cycle instead of stranding it"
+    );
+}

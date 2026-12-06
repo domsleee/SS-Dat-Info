@@ -437,7 +437,8 @@ static void CompleteContinueSplice(TasSharedState* s) {
         s->mode = MODE_REC;
         s->continue_from_frame = 0;
         g_contArmed = 0;
-        ClearGateAlign(s);
+        g_predictedGate = 0;
+        s->cont_splice_approved = 0;
         g_spliceDrainPending = true;
         g_cycleLogParam = rec_splice;
         g_cyclePendingLog = 6;

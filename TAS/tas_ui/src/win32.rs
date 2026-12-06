@@ -132,7 +132,7 @@ pub fn focus_window_titled(title: &str) {
 }
 
 pub fn key_is_down(vk: i32) -> bool {
-    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8001) != 0 }
+    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
 }
 
 pub fn foreground_window_pid() -> Option<u32> {

@@ -41,10 +41,34 @@ pub(crate) struct DriftView {
     pub(crate) tracker: DriftTracker,
     last_logged_level: u8,
     post_play_banner: Option<(u32, status::DriftBannerInfo)>,
-    dismissed_arm: Option<u32>,
+    dismissed: Option<(u32, u8)>,
+}
+
+fn banner_severity(info: &status::DriftBannerInfo) -> u8 {
+    if info.splice != 0 {
+        3
+    } else if info.dx.max(info.dz) >= 1.0 {
+        2
+    } else {
+        1
+    }
 }
 
 impl DriftView {
+    pub(crate) fn latch_pre_adoption_splice(
+        &mut self,
+        state: &TasSharedState,
+        splice: usize,
+        log: &mut UiLog,
+    ) {
+        if self.tracker.latch_splice_verdict(state, splice) {
+            log.push(format!(
+                "CONT splice {splice}: X={:.9} Z={:.9}",
+                self.tracker.splice_dx, self.tracker.splice_dz
+            ));
+        }
+    }
+
     pub(crate) fn scan(&mut self, state: &TasSharedState, trajectory_limit: u32, log: &mut UiLog) {
         let previous = (
             self.tracker.max_dx,
@@ -61,8 +85,11 @@ impl DriftView {
             {
                 self.post_play_banner = None;
             }
-            if self.dismissed_arm != Some(state.arm_generation) {
-                self.dismissed_arm = None;
+            if self
+                .dismissed
+                .is_some_and(|(gen, _)| gen != state.arm_generation)
+            {
+                self.dismissed = None;
             }
         }
 
@@ -76,7 +103,13 @@ impl DriftView {
         } else {
             0
         };
-        if state.mode == TasMode::Play as u32 && new_level > self.last_logged_level {
+        let is_post_play_off = state.mode == TasMode::Off as u32
+            && state.continue_from_frame == 0
+            && state.segment_start_frame == 0
+            && self.tracker.seen_play_for(state.arm_generation);
+        if (state.mode == TasMode::Play as u32 || is_post_play_off)
+            && new_level > self.last_logged_level
+        {
             log.push(format!(
                 "{} first at tick {}: max X={:.9} Z={:.9} (was X={:.9} Z={:.9})",
                 if state.continue_from_frame != 0 {
@@ -102,10 +135,13 @@ impl DriftView {
                 ));
             }
         }
-        if state.mode == TasMode::Play as u32
+        let plain_play_drifted = (state.mode == TasMode::Play as u32
             && state.continue_from_frame == 0
-            && self.tracker.banner_visible(state)
-        {
+            && self.tracker.banner_visible(state))
+            || (is_post_play_off
+                && self.tracker.first_drift_tick.is_some()
+                && self.tracker.max_drift() > 0.0);
+        if plain_play_drifted {
             self.post_play_banner = Some((
                 state.arm_generation,
                 status::DriftBannerInfo {
@@ -119,36 +155,40 @@ impl DriftView {
     }
 
     pub(crate) fn banner_info(&self, state: &TasSharedState) -> Option<status::DriftBannerInfo> {
-        if self.dismissed_arm == Some(state.arm_generation) {
-            return None;
-        }
-        if self.tracker.banner_visible(state) {
+        let info = if self.tracker.banner_visible(state) {
             let (dx, dz, splice) = self.tracker.verdict(state);
-            return Some(status::DriftBannerInfo {
+            Some(status::DriftBannerInfo {
                 dx,
                 dz,
                 splice,
                 first_tick: self.tracker.first_drift_tick,
-            });
-        }
-        if state.mode == TasMode::Off as u32 {
-            if let Some((gen, ref info)) = self.post_play_banner {
-                if gen == state.arm_generation {
-                    return Some(status::DriftBannerInfo {
-                        dx: info.dx,
-                        dz: info.dz,
-                        splice: info.splice,
-                        first_tick: info.first_tick,
-                    });
-                }
+            })
+        } else if state.mode == TasMode::Off as u32 {
+            self.post_play_banner.as_ref().and_then(|(gen, info)| {
+                (*gen == state.arm_generation).then_some(status::DriftBannerInfo {
+                    dx: info.dx,
+                    dz: info.dz,
+                    splice: info.splice,
+                    first_tick: info.first_tick,
+                })
+            })
+        } else {
+            None
+        }?;
+        if let Some((gen, dismissed_sev)) = self.dismissed {
+            if gen == state.arm_generation && banner_severity(&info) <= dismissed_sev {
+                return None;
             }
         }
-        None
+        Some(info)
     }
 
-    pub(crate) fn dismiss(&mut self, arm_generation: u32) {
-        self.dismissed_arm = Some(arm_generation);
-        self.post_play_banner = None;
+    pub(crate) fn dismiss(&mut self, arm_generation: u32, info: &status::DriftBannerInfo) {
+        let sev = banner_severity(info);
+        self.dismissed = Some((arm_generation, sev));
+        if info.splice == 0 {
+            self.post_play_banner = None;
+        }
     }
 }
 
@@ -540,7 +580,9 @@ impl TasApp {
 
                 let banner_info = self.view.drift.banner_info(state);
                 if status::drift_banner(ui, banner_info.as_ref()) {
-                    self.view.drift.dismiss(state.arm_generation);
+                    if let Some(info) = banner_info.as_ref() {
+                        self.view.drift.dismiss(state.arm_generation, info);
+                    }
                 }
 
                 let timeline_level = take_level
@@ -623,7 +665,11 @@ impl TasApp {
         let cycle_ticking = self.conn.ticking_within(self.host.now(), 400);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let refresh_ms = if minimized {
-            500
+            if self.conn.shared.is_some() {
+                60
+            } else {
+                500
+            }
         } else if mode_active || cycle_ticking {
             33
         } else {
@@ -660,12 +706,44 @@ mod tests {
         assert_eq!(post.first_tick, Some(4));
         assert_eq!(post.dx, 2.0);
 
-        drift.dismiss(state.arm_generation);
+        drift.dismiss(state.arm_generation, &post);
         assert!(drift.banner_info(&state).is_none());
 
         state.arm_generation = 4;
         state.mode = TasMode::Play as u32;
+        state.playback_pos = 5;
+        state.play_coords[4][0] = 0.25;
         drift.scan(&state, u32::MAX, &mut log);
-        assert!(drift.banner_info(&state).is_some());
+        let warn = drift.banner_info(&state).expect("warning banner");
+        drift.dismiss(state.arm_generation, &warn);
+        assert!(drift.banner_info(&state).is_none());
+
+        state.play_coords[5][0] = 2.0;
+        state.playback_pos = 10;
+        state.mode = TasMode::Off as u32;
+        drift.scan(&state, u32::MAX, &mut log);
+        let escalated = drift.banner_info(&state).expect("escalated red banner");
+        assert_eq!(escalated.dx, 2.0);
+    }
+
+    #[test]
+    fn post_play_banner_catches_drift_in_final_unpolled_ticks() {
+        let mut drift = DriftView::default();
+        let mut log = UiLog::default();
+        let mut state = tas_shared::zeroed_boxed();
+        state.arm_generation = 9;
+        state.mode = TasMode::Play as u32;
+        state.recorded_count = 10;
+        state.playback_pos = 5;
+        drift.scan(&state, u32::MAX, &mut log);
+        assert!(drift.banner_info(&state).is_none());
+
+        state.play_coords[8][0] = 1.5;
+        state.playback_pos = 10;
+        state.mode = TasMode::Off as u32;
+        drift.scan(&state, u32::MAX, &mut log);
+        let banner = drift.banner_info(&state).expect("final unpolled drift");
+        assert_eq!(banner.first_tick, Some(8));
+        assert_eq!(banner.dx, 1.5);
     }
 }

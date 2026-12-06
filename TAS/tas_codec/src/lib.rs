@@ -135,9 +135,7 @@ pub fn encode(
     Ok(data)
 }
 fn unique_temp_path(path: &Path, counter: u64) -> std::path::PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".{}.{}.tmp", std::process::id(), counter));
-    std::path::PathBuf::from(name)
+    path.with_file_name(format!(".tas.{}.{}.tmp", std::process::id(), counter))
 }
 
 fn is_transient_rename_error(err: &std::io::Error) -> bool {
@@ -395,9 +393,11 @@ mod tests {
     }
 
     #[test]
-    fn temp_names_preserve_full_filename() {
-        let a = unique_temp_path(Path::new("foo.json"), 1);
-        let b = unique_temp_path(Path::new("foo.tasrec"), 1);
+    fn temp_names_are_short_and_distinct_per_counter() {
+        let long_name = format!("{}.tasrec", "a".repeat(240));
+        let a = unique_temp_path(Path::new(&long_name), 1);
+        let b = unique_temp_path(Path::new(&long_name), 2);
         assert_ne!(a, b);
+        assert!(a.file_name().unwrap().len() < 40);
     }
 }

@@ -78,15 +78,15 @@ pub fn check_aligned_trajectory(
     }
 
     let depth = (rec_end - rec_gate)
-        .min(play_coords.len().saturating_sub(live_gate))
         .min(ALIGN_VERIFY_FRAMES as usize)
         .min(max_depth_rel as usize);
     if depth == 0 {
         return AlignVerdict::MissingTrajectory;
     }
+    let play_cap = play_coords.len().saturating_sub(live_gate);
     let available = (playback_pos as usize)
         .saturating_sub(live_gate)
-        .min(play_coords.len().saturating_sub(live_gate))
+        .min(play_cap)
         .min(depth);
 
     for k in 0..available {
@@ -102,6 +102,8 @@ pub fn check_aligned_trajectory(
 
     if available == depth {
         AlignVerdict::Matched
+    } else if play_cap < depth {
+        AlignVerdict::CaptureFailed
     } else {
         AlignVerdict::Pending
     }
@@ -193,11 +195,11 @@ mod tests {
     }
 
     #[test]
-    fn depth_is_bounded_by_play_coords_capacity() {
+    fn insufficient_play_coords_capacity_reports_capture_failed() {
         let (play, rec) = aligned_trajectory(10, 395, 5);
         assert_eq!(
             check_aligned_trajectory(&play[..400], &rec[..400], 400, 400, 395, 10, true, u32::MAX),
-            AlignVerdict::Matched
+            AlignVerdict::CaptureFailed
         );
         assert_eq!(
             describe_divergence(&play, &rec, u32::MAX, u32::MAX, 1),

@@ -9,7 +9,7 @@ namespace crash {
 inline TasSharedState* g_state = nullptr;
 inline PVOID g_vectored = nullptr;
 inline LPTOP_LEVEL_EXCEPTION_FILTER g_previousFilter = nullptr;
-inline volatile LONG g_recording = 0;
+inline volatile LONG g_crashLatched = 0;
 
 inline crashrecord::ModuleTable g_modules[2];
 inline volatile LONG g_liveModules = 0;
@@ -51,10 +51,10 @@ struct UnhandledGuard {
     UnhandledGuard& operator=(const UnhandledGuard&) = delete;
 };
 
-static void Record(const EXCEPTION_RECORD* er, uint32_t call) {
+static bool Record(const EXCEPTION_RECORD* er, uint32_t call) {
     auto* s = g_state;
-    if (!s || !er) return;
-    if (InterlockedCompareExchange(&g_recording, 1, 0) != 0) return;
+    if (!s || !er) return false;
+    if (InterlockedCompareExchange(&g_crashLatched, 1, 0) != 0) return false;
     const uint32_t address = (uint32_t)(uintptr_t)er->ExceptionAddress;
     s->crash_pid = GetCurrentProcessId();
     s->crash_code = er->ExceptionCode;
@@ -69,7 +69,7 @@ static void Record(const EXCEPTION_RECORD* er, uint32_t call) {
     }
     MemoryBarrier();
     InterlockedIncrement((volatile LONG*)&s->crash_seq);
-    InterlockedExchange(&g_recording, 0);
+    return true;
 }
 
 static LONG CALLBACK OnVectoredException(EXCEPTION_POINTERS* ep) {
@@ -77,8 +77,9 @@ static LONG CALLBACK OnVectoredException(EXCEPTION_POINTERS* ep) {
     if (s && ep && ep->ExceptionRecord &&
         g_threadGameCall != TAS_GAME_CALL_NONE &&
         crashrecord::IsFault(ep->ExceptionRecord->ExceptionCode)) {
-        g_threadRecordedFault = true;
-        Record(ep->ExceptionRecord, g_threadGameCall);
+        if (Record(ep->ExceptionRecord, g_threadGameCall)) {
+            g_threadRecordedFault = true;
+        }
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -115,7 +116,7 @@ static void RefreshModules() {
 }
 
 inline void Install(TasSharedState* s) {
-    InterlockedExchange(&g_recording, 0);
+    InterlockedExchange(&g_crashLatched, 0);
     g_state = s;
     RefreshModules();
     g_lastRefreshMs = GetTickCount64();

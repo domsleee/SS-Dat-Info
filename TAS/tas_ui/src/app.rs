@@ -185,7 +185,7 @@ impl TasApp {
     }
 
     pub(crate) fn send_action_command(&mut self, command: TasCommand) {
-        if command == TasCommand::Stop {
+        if matches!(command, TasCommand::Stop | TasCommand::Restart) {
             self.transport.clear_catchup();
             self.reset_continue_runtime_state();
         }
@@ -622,15 +622,22 @@ impl TasApp {
             )
         });
         if let Some((current_mode, recorded, continue_from)) = mode_probe {
-            if current_mode == 1
-                && self.session.last_mode != 1
+            if current_mode == TasMode::Rec as u32
+                && self.session.last_mode != TasMode::Rec as u32
                 && self.session.pending_splice().is_some()
             {
                 let splice = self.session.pending_splice().unwrap_or(continue_from);
-                if self.take.trajectory_limit() < splice {
-                    if let Some(shared) = self.conn.shared.as_mut() {
-                        take_buffer::TakeBuffer::adopt_replayed_prefix(shared.state_mut(), splice);
+                if self.take.trajectory_limit() >= splice {
+                    if let Some(shared) = self.conn.shared.as_ref() {
+                        self.view.drift.latch_pre_adoption_splice(
+                            shared.state(),
+                            splice as usize,
+                            &mut self.log_lines,
+                        );
                     }
+                }
+                if let Some(shared) = self.conn.shared.as_mut() {
+                    take_buffer::TakeBuffer::adopt_replayed_prefix(shared.state_mut(), splice);
                 }
             }
             if current_mode != self.session.last_mode {
@@ -702,8 +709,14 @@ impl TasApp {
     }
 
     pub(crate) fn assert_playback_speed(&mut self) {
+        if self.transport.is_running() && !self.transport.owns_game() {
+            return;
+        }
         if let Some(shared) = self.conn.shared.as_mut() {
-            let mode = shared.state().mode;
+            if transport_runtime::foreign_owner(shared.state()) {
+                return;
+            }
+            let mode = shared.mode_volatile();
             shared.state_mut().playback_speed = self.transport.speed_to_assert(mode);
         }
     }

@@ -128,6 +128,10 @@ impl TransportController {
         matches!(self.phase, Phase::Done | Phase::Aborted)
     }
 
+    pub fn is_owned(&self) -> bool {
+        self.owned
+    }
+
     pub fn needs_tight_polling(&self) -> bool {
         matches!(
             self.phase,
@@ -149,12 +153,17 @@ impl TransportController {
     }
 
     pub fn release(&mut self, port: &mut impl TransportPort) {
-        if self.owned || self.phase == Phase::OwnWaitAck {
+        if self.owned {
             self.owned = false;
-            if self.phase == Phase::OwnWaitAck {
-                self.phase = Phase::Aborted;
-            }
             port.request_ownership(TAS_OWNER_RELEASE);
+        } else if self.phase == Phase::OwnWaitAck {
+            self.phase = Phase::Aborted;
+            if matches!(
+                port.ownership_answer(self.owner_seq),
+                None | Some(OwnerAnswer::Owned)
+            ) {
+                port.request_ownership(TAS_OWNER_RELEASE);
+            }
         }
     }
 

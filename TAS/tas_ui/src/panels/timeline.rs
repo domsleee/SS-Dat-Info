@@ -348,11 +348,20 @@ pub fn show(
             }
         }
     }
-    if response.dragged_by(egui::PointerButton::Middle) && edit.drag.is_none() {
-        let dx = response.drag_delta().x;
-        let dt = (-dx / bar_width * view.span().max(1) as f32).round() as i64;
-        if dt != 0 {
-            view.pan(dt, total);
+    if edit.drag.is_none() {
+        let middle_pan_dx = ui.input(|i| {
+            let started_here = i.pointer.press_origin().is_some_and(|p| rect.contains(p));
+            if i.pointer.button_down(egui::PointerButton::Middle) && started_here {
+                i.pointer.delta().x
+            } else {
+                0.0
+            }
+        });
+        if middle_pan_dx.abs() > 0.0 {
+            let dt = (-middle_pan_dx / bar_width * view.span().max(1) as f32).round() as i64;
+            if dt != 0 {
+                view.pan(dt, total);
+            }
         }
     }
 
@@ -488,7 +497,7 @@ pub fn show(
                 (&br, DragMode::Move, block.center().x),
             ]
             .into_iter()
-            .find(|(r, ..)| r.drag_started());
+            .find(|(r, ..)| r.drag_started_by(egui::PointerButton::Primary));
             if let Some((_, mode, x)) = started {
                 edit.drag = Some(BlockDrag {
                     idx: i,
@@ -508,7 +517,10 @@ pub fn show(
                             edit.selected = Some(e);
                         }
                     }
-                    if lr.drag_stopped() || rr.drag_stopped() || br.drag_stopped() {
+                    if lr.drag_stopped_by(egui::PointerButton::Primary)
+                        || rr.drag_stopped_by(egui::PointerButton::Primary)
+                        || br.drag_stopped_by(egui::PointerButton::Primary)
+                    {
                         drag_just_ended = true;
                         let final_ev = edit.work[i];
                         let orig_ev = drag.orig;
@@ -583,7 +595,9 @@ pub fn show(
         egui::pos2(bar_left + bar_width, rows_bottom),
     );
     let block_gesture = edit.drag.is_some() || drag_just_ended || outcome.commit_undo;
-    if !block_gesture && (response.clicked() || (response.dragged() && !editable)) {
+    if !block_gesture
+        && (response.clicked() || (response.dragged_by(egui::PointerButton::Primary) && !editable))
+    {
         if let Some(pos) = response.interact_pointer_pos() {
             if open_lane_space(pos, lanes, &block_rects) {
                 if let Some(tick) = lane_tick(pos, lanes, view.start, span_f) {
@@ -711,7 +725,7 @@ fn edit_controls(
         }
     });
 
-    if !ui.ctx().wants_keyboard_input() {
+    if edit.drag.is_none() && !ui.ctx().wants_keyboard_input() {
         let (key_delete, key_escape) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
@@ -728,6 +742,7 @@ fn edit_controls(
     }
 
     if delete {
+        edit.drag = None;
         edit.field = None;
         let label = format!("Deleted {} {}-{}t", ALL[row].1, sel.start, sel.end);
         edit.work.remove(idx);
@@ -1394,5 +1409,30 @@ mod tests {
         assert_eq!(edit.selected, None);
         assert_eq!(outcome.events, Some(vec![]));
         assert!(outcome.commit_undo);
+    }
+
+    #[test]
+    fn middle_drag_pans_without_moving_blocks_or_cont() {
+        let mut h = Harness::new();
+        h.state.recorded_count = 1000;
+        h.state.input_log[200..400].fill(1);
+        h.view = TimelineView::chosen(100, 600);
+        let block = h.left_block();
+        let mid_button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Middle,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let start = block.center();
+        let end = start + egui::vec2(60.0, 0.0);
+        h.frame(vec![egui::Event::PointerMoved(start)]);
+        let (a, _) = h.frame(vec![mid_button(start, true)]);
+        let (b, _) = h.frame(vec![egui::Event::PointerMoved(end)]);
+        let (c, _) = h.frame(vec![mid_button(end, false)]);
+        assert!(!a.continue_changed && !b.continue_changed && !c.continue_changed);
+        assert!(a.events.is_none() && b.events.is_none() && c.events.is_none());
+        assert_eq!(h.from, 0);
+        assert!(h.view.start < 100, "middle drag should pan left");
     }
 }

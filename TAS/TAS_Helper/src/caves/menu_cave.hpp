@@ -51,8 +51,10 @@ static bool IsIdLike(const char* s) { return s[0] == 'I' && s[1] == 'D' && s[2] 
 inline SRWLOCK g_pubLock = SRWLOCK_INIT;
 inline char g_lastDoc[TAS_MENU_DOC_MAX] = {};
 inline uint32_t g_lastSelector = 0xFFFFFFFFu;
+inline SRWLOCK g_installLock = SRWLOCK_INIT;
 inline HANDLE g_installThread = nullptr;
-inline volatile LONG g_stopInstall = 0;
+inline HANDLE g_stopEvent = nullptr;
+inline bool g_disabled = false;
 
 static void Publish(const char* screen, uint32_t selector, const char* doc) {
     auto* s = g_state;
@@ -76,7 +78,6 @@ static void Publish(const char* screen, uint32_t selector, const char* doc) {
 }
 
 inline void Clear() {
-    g_screen[0] = 0;
     Publish("", 0xFFFFFFFFu, "");
 }
 
@@ -372,11 +373,13 @@ static void InstallCommands(uint8_t* base) {
 static DWORD WINAPI InstallThread(LPVOID) {
     HMODULE mm = nullptr;
     for (int i = 0; i < 600 && !mm; i++) {
-        if (InterlockedCompareExchange(&g_stopInstall, 0, 0) != 0) return 0;
+        if (g_stopEvent && WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) return 0;
         mm = GetModuleHandleA("Main_Menu.dll");
-        if (!mm) Sleep(100);
+        if (!mm) {
+            if (g_stopEvent && WaitForSingleObject(g_stopEvent, 100) == WAIT_OBJECT_0) return 0;
+            if (!g_stopEvent) Sleep(100);
+        }
     }
-    if (InterlockedCompareExchange(&g_stopInstall, 0, 0) != 0) return 0;
     if (!mm) {
         Log("Menu state: Main_Menu.dll never loaded - menu screen unavailable");
         return 0;
@@ -388,45 +391,63 @@ static DWORD WINAPI InstallThread(LPVOID) {
         Log("Menu state: Change_Page site did not validate - menu screen unavailable");
         return 0;
     }
-    if (InterlockedCompareExchange(&g_stopInstall, 0, 0) != 0) return 0;
-    g_mainMenuBase = (uint32_t)(uintptr_t)base;
-    g_imgMainMenu = ImageRangeOf("Main_Menu.dll");
-    g_imgUit = ImageRangeOf("UIT.dll");
-    g_imgSrUit = ImageRangeOf("SR_UIT.dll");
-    Log(std::format("Menu state: images Main_Menu {:#x}-{:#x} UIT {:#x}-{:#x} SR_UIT {:#x}-{:#x}",
-                    g_imgMainMenu.lo, g_imgMainMenu.hi, g_imgUit.lo, g_imgUit.hi, g_imgSrUit.lo, g_imgSrUit.hi));
-    g_changePageHook = CreateMidHook<ChangePageCb>(base + 0x1A7C0);
-    Log(g_changePageHook
-            ? std::format("Menu state: hooked UI_Menu::Change_Page at {:p} (Main_Menu.dll {:p})",
-                          (void*)(base + 0x1A7C0), (void*)base)
-            : "Menu state: create_mid on Change_Page FAILED");
-    if (g_changePageHook && InterlockedCompareExchange(&g_stopInstall, 0, 0) == 0) {
-        InstallCommands(base);
+    AcquireSRWLockExclusive(&g_installLock);
+    if (!g_disabled) {
+        g_mainMenuBase = (uint32_t)(uintptr_t)base;
+        g_imgMainMenu = ImageRangeOf("Main_Menu.dll");
+        g_imgUit = ImageRangeOf("UIT.dll");
+        g_imgSrUit = ImageRangeOf("SR_UIT.dll");
+        Log(std::format("Menu state: images Main_Menu {:#x}-{:#x} UIT {:#x}-{:#x} SR_UIT {:#x}-{:#x}",
+                        g_imgMainMenu.lo, g_imgMainMenu.hi, g_imgUit.lo, g_imgUit.hi, g_imgSrUit.lo, g_imgSrUit.hi));
+        g_changePageHook = CreateMidHook<ChangePageCb>(base + 0x1A7C0);
+        Log(g_changePageHook
+                ? std::format("Menu state: hooked UI_Menu::Change_Page at {:p} (Main_Menu.dll {:p})",
+                              (void*)(base + 0x1A7C0), (void*)base)
+                : "Menu state: create_mid on Change_Page FAILED");
+        if (g_changePageHook) InstallCommands(base);
     }
+    ReleaseSRWLockExclusive(&g_installLock);
     return 0;
 }
 
 inline void Install(GameAddresses&, TasSharedState* state) {
-    InterlockedExchange(&g_stopInstall, 0);
+    AcquireSRWLockExclusive(&g_installLock);
+    g_disabled = false;
     g_state = state;
-    if (state && (state->menu_seq & 1)) {
-        InterlockedIncrement((volatile LONG*)&state->menu_seq);
-    }
+    g_stopEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     g_installThread = CreateThread(nullptr, 0, InstallThread, nullptr, 0, nullptr);
-    if (!g_installThread) Log("Menu state: failed to start install thread");
+    if (!g_installThread) {
+        Log("Menu state: failed to start install thread");
+        if (g_stopEvent) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_installLock);
 }
 
 inline void Disable() {
-    InterlockedExchange(&g_stopInstall, 1);
-    if (g_installThread) {
-        WaitForSingleObject(g_installThread, 2000);
-        CloseHandle(g_installThread);
-        g_installThread = nullptr;
+    AcquireSRWLockExclusive(&g_installLock);
+    g_disabled = true;
+    HANDLE stopEv = g_stopEvent;
+    HANDLE thread = g_installThread;
+    g_installThread = nullptr;
+    if (stopEv) SetEvent(stopEv);
+    ReleaseSRWLockExclusive(&g_installLock);
+    if (thread) {
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+    }
+    AcquireSRWLockExclusive(&g_installLock);
+    if (g_stopEvent) {
+        CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
     }
     g_executeHook = {};
     g_changePageHook = {};
     g_cmdInstalled = false;
     g_state = nullptr;
+    ReleaseSRWLockExclusive(&g_installLock);
 }
 
 }

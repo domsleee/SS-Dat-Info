@@ -11,6 +11,19 @@ impl DriftWindow {
         self.bases.unwrap_or((0, 0))
     }
 
+    fn resolved_bases(&self, state: &TasSharedState) -> Option<(usize, usize)> {
+        if let Some(bases) = self.bases {
+            return Some(bases);
+        }
+        let rec_gate = state.gate_align_rec as usize;
+        let live_gate = state.gate_index as usize;
+        if rec_gate > 0 {
+            (live_gate > 0).then_some((live_gate, rec_gate))
+        } else {
+            Some((0, 0))
+        }
+    }
+
     #[cfg(test)]
     pub fn aligned_bases(&self) -> Option<(usize, usize)> {
         self.bases
@@ -58,6 +71,8 @@ pub struct DriftTracker {
     pub splice_tick: Option<usize>,
     pub first_drift_tick: Option<usize>,
     last_count: usize,
+    seen_play_arm: Option<u32>,
+    latched_splice: Option<(u32, usize, f32, f32)>,
 }
 
 impl DriftTracker {
@@ -71,6 +86,37 @@ impl DriftTracker {
         self.last_count = 0;
     }
 
+    pub fn seen_play_for(&self, arm_generation: u32) -> bool {
+        self.seen_play_arm == Some(arm_generation)
+    }
+
+    pub fn latch_splice_verdict(&mut self, state: &TasSharedState, splice: usize) -> bool {
+        let (_, forced_reset) = self.window.update(state);
+        if forced_reset {
+            self.clear_measurements();
+            self.latched_splice = None;
+        }
+        let played = state.playback_pos as usize;
+        if splice == 0
+            || splice > state.recorded_count as usize
+            || splice > state.rec_coords.len()
+            || played == 0
+            || played > state.play_coords.len()
+        {
+            return false;
+        }
+        let play = state.play_coords[played - 1];
+        let rec = state.rec_coords[splice - 1];
+        let dx = coordinate_delta(play[0], rec[0]);
+        let dz = coordinate_delta(play[2], rec[2]);
+        let was_none = self.splice_tick.is_none();
+        self.splice_dx = dx;
+        self.splice_dz = dz;
+        self.splice_tick = Some(splice);
+        self.latched_splice = Some((state.arm_generation, splice, dx, dz));
+        was_none || forced_reset
+    }
+
     #[cfg(test)]
     pub fn scan(&mut self, state: &TasSharedState) -> (usize, bool) {
         self.scan_up_to(state, u32::MAX)
@@ -79,16 +125,33 @@ impl DriftTracker {
     pub fn scan_up_to(&mut self, state: &TasSharedState, trajectory_ticks: u32) -> (usize, bool) {
         let limit = trajectory_ticks as usize;
         let (count, forced_reset) = self.window.update(state);
-        let count = count.min(limit.saturating_sub(self.window.bases().1));
         if forced_reset {
             self.clear_measurements();
+            if self
+                .latched_splice
+                .is_some_and(|(gen, ..)| gen != state.arm_generation)
+            {
+                self.latched_splice = None;
+            }
         }
+        let count = count.min(limit.saturating_sub(self.window.bases().1));
         if state.mode != TasMode::Play as u32 {
             if state.mode == TasMode::Rec as u32 {
                 self.splice_tick = None;
                 self.splice_dx = 0.0;
                 self.splice_dz = 0.0;
                 let splice = state.segment_start_frame as usize;
+                if let Some((_, _, dx, dz)) = self
+                    .latched_splice
+                    .filter(|&(gen, s, ..)| gen == state.arm_generation && s == splice)
+                {
+                    if splice > 0 && splice <= limit {
+                        self.splice_dx = dx;
+                        self.splice_dz = dz;
+                        self.splice_tick = Some(splice);
+                    }
+                    return (self.last_count, forced_reset);
+                }
                 let played = state.playback_pos as usize;
                 if splice > 0
                     && splice <= limit
@@ -103,9 +166,40 @@ impl DriftTracker {
                     self.splice_dz = coordinate_delta(play[2], rec[2]);
                     self.splice_tick = Some(splice);
                 }
+            } else if self.seen_play_arm == Some(state.arm_generation)
+                && state.playback_pos > 0
+                && state.continue_from_frame == 0
+                && state.segment_start_frame == 0
+            {
+                if let Some((play_base, rec_base)) = self.window.resolved_bases(state) {
+                    let tail_count = (state.playback_pos as usize)
+                        .saturating_sub(play_base)
+                        .min((state.recorded_count as usize).saturating_sub(rec_base))
+                        .min(state.play_coords.len().saturating_sub(play_base))
+                        .min(state.rec_coords.len().saturating_sub(rec_base))
+                        .min(limit.saturating_sub(rec_base));
+                    if tail_count > self.last_count {
+                        for i in self.last_count..tail_count {
+                            let rec_tick = rec_base + i;
+                            let play = state.play_coords[play_base + i];
+                            let rec = state.rec_coords[rec_tick];
+                            for (axis, max) in [(0, &mut self.max_dx), (2, &mut self.max_dz)] {
+                                let d = coordinate_delta(play[axis], rec[axis]);
+                                if d > 0.0 && self.first_drift_tick.is_none() {
+                                    self.first_drift_tick = Some(rec_tick);
+                                }
+                                if d > *max {
+                                    *max = d;
+                                }
+                            }
+                        }
+                        self.last_count = tail_count;
+                    }
+                }
             }
             return (self.last_count, forced_reset);
         }
+        self.seen_play_arm = Some(state.arm_generation);
         let (play_base, rec_base) = self.window.bases();
         let reset = forced_reset || count < self.last_count;
         if reset {

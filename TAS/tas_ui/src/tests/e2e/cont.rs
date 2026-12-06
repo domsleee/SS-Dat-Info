@@ -125,8 +125,8 @@ fn unedited_cont_splice_does_not_mask_real_splice_drift() {
     let s = app.conn.shared.as_ref().unwrap().state();
     assert_eq!(
         s.rec_coords[79],
-        [79.0, 0.0, 0.0],
-        "unedited CONT must not overwrite recorded prefix coordinates"
+        [79.5, 0.0, 0.0],
+        "CONT adopts the replayed prefix so the saved take is one continuous run"
     );
     assert!(
         app.log_lines
@@ -137,4 +137,12 @@ fn unedited_cont_splice_does_not_mask_real_splice_drift() {
         app.log_lines.lines()
     );
     assert!(app.view.drift.tracker.banner_visible(s));
+    app.scan_drift();
+    assert!(
+        app.view
+            .drift
+            .tracker
+            .banner_visible(app.conn.shared.as_ref().unwrap().state()),
+        "latched splice mismatch must survive subsequent REC frames after adoption"
+    );
 }

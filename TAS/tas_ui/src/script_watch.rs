@@ -1,6 +1,6 @@
 use std::{
     path::PathBuf,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use crate::panels::input_script::{parse_script, InputEvent};
@@ -12,7 +12,6 @@ pub struct ScriptWatch {
     observed: String,
     changed_at: Option<Instant>,
     last_poll_at: Option<Instant>,
-    last_stat: Option<(Option<SystemTime>, u64)>,
 }
 
 impl ScriptWatch {
@@ -32,15 +31,11 @@ impl ScriptWatch {
     }
 
     pub fn new(path: PathBuf, text: String) -> Self {
-        let last_stat = std::fs::metadata(&path)
-            .ok()
-            .map(|m| (m.modified().ok(), m.len()));
         Self {
             path,
             observed: text,
             changed_at: None,
             last_poll_at: None,
-            last_stat,
         }
     }
 
@@ -54,14 +49,7 @@ impl ScriptWatch {
             return None;
         }
         self.last_poll_at = Some(now);
-        let meta = std::fs::metadata(&self.path).ok()?;
-        let stat = (meta.modified().ok(), meta.len());
-        if self.last_stat == Some(stat) {
-            self.changed_at?;
-            return self.observe(self.observed.clone(), now);
-        }
         let text = std::fs::read_to_string(&self.path).ok()?;
-        self.last_stat = Some(stat);
         self.observe(text, now)
     }
 

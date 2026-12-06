@@ -126,8 +126,7 @@ impl TasApp {
             self.push_log(&format!(
                 "{why} — captured its {recorded} ticks from shared memory"
             ));
-            self.finalize_recording_session(&snapshot, recorded);
-            return true;
+            return self.finalize_recording_session(&snapshot, recorded);
         }
         false
     }

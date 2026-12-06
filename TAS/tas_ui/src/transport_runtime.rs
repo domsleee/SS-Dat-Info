@@ -102,12 +102,18 @@ impl ArmRequest {
     }
 }
 
+pub(crate) fn foreign_owner(state: &tas_shared::TasSharedState) -> bool {
+    let owner = unsafe { std::ptr::read_volatile(&state.owner_pid) };
+    owner != 0 && owner != std::process::id()
+}
+
 pub(crate) enum TransportState {
     Idle,
     Running {
         controller: TransportController,
         deadline: Instant,
         request: ArmRequest,
+        pending_resume_speed: Option<f32>,
     },
 }
 
@@ -138,6 +144,13 @@ impl TransportRuntime {
 
     pub(crate) fn is_running(&self) -> bool {
         matches!(self.state, TransportState::Running { .. })
+    }
+
+    pub(crate) fn owns_game(&self) -> bool {
+        match &self.state {
+            TransportState::Running { controller, .. } => controller.is_owned(),
+            TransportState::Idle => false,
+        }
     }
 
     pub(crate) fn running_command(&self) -> Option<TasCommand> {
@@ -187,8 +200,17 @@ impl TransportRuntime {
         shared: Option<&mut TasSharedMemoryClient>,
     ) {
         self.resume_speed = Some(speed);
+        if let TransportState::Running {
+            pending_resume_speed,
+            ..
+        } = &mut self.state
+        {
+            *pending_resume_speed = Some(speed);
+        }
         if let Some(shared) = shared {
-            shared.state_mut().cont_resume_speed = speed;
+            if !foreign_owner(shared.state()) && (!self.is_running() || self.owns_game()) {
+                shared.state_mut().cont_resume_speed = speed;
+            }
         }
     }
 
@@ -233,11 +255,6 @@ impl TransportRuntime {
         } else {
             0.0
         };
-        if let Some(shared) = shared {
-            let s = shared.state_mut();
-            s.playback_speed = self.playback_speed;
-            s.cont_resume_speed = cont_resume_speed;
-        }
 
         let cfg = ArmConfig {
             arm: request.arm(),
@@ -257,6 +274,7 @@ impl TransportRuntime {
             controller: TransportController::new(cfg),
             deadline: now + CYCLE_BUDGET,
             request,
+            pending_resume_speed: Some(cont_resume_speed),
         };
         let resume_at = if command == TasCommand::ArmContinue {
             format!(" @frame {}", request.continue_from_frame)
@@ -279,6 +297,7 @@ impl TransportRuntime {
             controller,
             deadline,
             request,
+            pending_resume_speed,
         } = &mut self.state
         else {
             return None;
@@ -290,7 +309,13 @@ impl TransportRuntime {
                 self.state = TransportState::Idle;
                 return Some(CycleEvent::Lost);
             };
-            match controller.step(port) {
+            let outcome = controller.step(port);
+            if controller.is_owned() {
+                if let Some(resume) = pending_resume_speed.take() {
+                    port.state_mut().cont_resume_speed = resume;
+                }
+            }
+            match outcome {
                 StepOutcome::InProgress => {
                     if host.now() > *deadline {
                         log.push(format!(
@@ -377,7 +402,9 @@ impl TransportRuntime {
     pub(crate) fn restore_speed_after_abort(&mut self, shared: Option<&mut TasSharedMemoryClient>) {
         self.clear_catchup();
         if let Some(shared) = shared {
-            shared.state_mut().playback_speed = self.playback_speed;
+            if !foreign_owner(shared.state()) {
+                shared.state_mut().playback_speed = self.playback_speed;
+            }
         }
     }
 }

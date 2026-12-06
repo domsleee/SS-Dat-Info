@@ -49,9 +49,6 @@ inline bool Install(GameAddresses& addr, TasSharedState* s) {
         return false;
     }
     g_state = s;
-    if (s && (s->race_finish_seq & 1)) {
-        InterlockedIncrement((volatile LONG*)&s->race_finish_seq);
-    }
     g_playerVtable = addr.player_vtable;
     g_hook = CreateMidHook<OnFinish>(sg + 0x7FA33);
     Log(std::format("Finish line: hooked {:p} (SG+0x7FA33) = {}", (void*)(sg + 0x7FA33), (bool)g_hook));

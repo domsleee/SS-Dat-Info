@@ -105,15 +105,25 @@ impl HistoryRuntime {
         notices
     }
 
-    pub(crate) fn flush(&self) {
-        if let Some(writer) = self.writer.as_ref() {
-            let _ = writer.flush();
-        }
-    }
-
     pub(crate) fn flush_on_exit(&mut self, now: Instant, log: &mut UiLog) {
+        let target_revision = self.list.revision();
         self.persist_with_force(now, true, log);
-        self.flush();
+        let Some(writer) = self.writer.as_ref() else {
+            return;
+        };
+        let flush_res = writer.flush();
+        for error in writer.take_errors() {
+            log.push(format!("History persistence failed on exit: {error}"));
+        }
+        let durable = writer.durable_revision();
+        self.last_persisted_revision = self.last_persisted_revision.max(durable);
+        if let Err(error) = flush_res {
+            log.push(format!("History flush failed on exit: {error}"));
+        } else if durable < target_revision {
+            log.push(format!(
+                "History shutdown persist incomplete (durable {durable} < target {target_revision})"
+            ));
+        }
     }
 
     pub(crate) fn persist_if_needed(&mut self, now: Instant, log: &mut UiLog) {
