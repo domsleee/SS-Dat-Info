@@ -84,10 +84,11 @@ the real success signal.)
    other build is refused.
 2. Creates the shared memory. A named mutex, `Local\SupremeTAS.Owner`, stops
    a second injected game from taking it over.
-3. Installs the five core hooks. They are all-or-nothing: if any fails, all
-   are rolled back and initialization fails.
-4. Starts the extras (level scanner, race timer, menu reader). These are
-   best-effort and only log if they can't start.
+3. Installs the seven core hooks (cycle, key handler, observer, replay
+   capture, tick, F5 restart, lifecycle). They are all-or-nothing: if any
+   fails, all are rolled back and initialization fails.
+4. Starts the three optional hooks (race timer, finish line, menu reader).
+   These are best-effort and only log if they can't start.
 5. Pins the DLL in memory so it can't be unloaded while the game holds
    pointers into it. If pinning fails, it logs a warning.
 
@@ -171,13 +172,13 @@ STOP (STOP_FOR_RESTART for an aligned replay)
   → RESTART → wait until the restart has finished
   → write the splice tick and gate → ARM → wait for arm_generation to move
   → REC, or no gate: done
-  → otherwise watch: compare positions → done | reroll (back to STOP) | give up
+  → otherwise watch: compare positions → done | abort (divergence)
 ```
 
 It's a non-blocking stepper: each `step()` does at most one transition. The UI
 steps it from its frame loop and the harness from a poll loop, so both run the
-same sequence. The playback speed is rewritten on every step because the
-restart resets it. The UI abandons a cycle after 180 s.
+same sequence. The playback speed is staged after restart right before arming.
+The UI abandons a cycle after 180 s.
 
 ### CONT: replay, check, then record
 
@@ -365,10 +366,11 @@ each tick pays back half the time it should, so twice as many are owed and
 the game runs at 2x; at 0.04 it runs at 0.25x.
 
 - The menus read the same constant, so the DLL points the game loop's reads
-  at a private copy instead of changing the original. (If that can't be done,
-  it changes the original and logs that the menu will run fast.)
-- The game's limit of 20 ticks per frame is raised to 64 for fast-forward.
-  At 1x and slower the original 20 still applies.
+  at a private copy instead of changing the original; if those sites don't
+  validate, hook installation fails rather than speeding up menus.
+- The game's limit of 20 ticks per frame is raised to 256 for fast-forward
+  (higher values like 512 overflow `Supreme_Game.dll`'s per-frame particle
+  buffer). At 1x and slower the original 20 still applies.
 - After a pause the game would run the whole paused time as a burst of
   ticks. The tick cave runs one tick that absorbs the gap instead (this path
   bypasses the 20-tick limit). That tick is physics-neutral: physics steps a
@@ -602,7 +604,8 @@ Platform effects go through `host.rs`, which the headless end-to-end tests
 The UI's responsibilities:
 
 - **Transport**: REC, PLAY, CONT and STOP buttons, also on F9 to F12 while
-  the game has focus. Each start runs the transport cycle above. CONT from
+  the game has focus (plus F8 to mark the current tick as CONT From). Each start
+  runs the transport cycle above. CONT from
   frame 0, or with nothing recorded, has nothing to replay and records a
   fresh take. PLAY and CONT refuse a take recorded on another track (its
   level stamp, else its spawn position), rider or x87 precision; unknown on
@@ -717,12 +720,13 @@ id alone has to catch it.
 
 - Rust unit tests. The transport cycle runs against a fake game;
   Windows tests use private shared memory, never the game's.
-- Standalone x86 C++ tests of the DLL's decision logic (input blocking, gate
-  alignment, replay capture, level path, rider, menu model, race timer,
-  setup parsing). They run with hidden windows, because a console window
-  taking focus pauses the game.
-- Python tests for the level tools and the Pico firmware (simulated USB and
-  serial faults), and a PowerShell test of Pico discovery.
+- Standalone x86 C++ tests (14 suites) of the DLL's decision logic (controller
+  ownership, crash records, gate alignment, held keys, injection stamp, input
+  gate, level path, mapping ownership, menu model and stale-page checks, replay
+  capture, rider identity, setup config parsing, shared-memory layout). They
+  run with hidden windows, because a console window taking focus pauses the game.
+- Python tests for the level tools, the comment gate, and the Pico firmware
+  (simulated USB and serial faults), and a PowerShell test of Pico discovery.
 - `cargo fmt` and Clippy, warnings as errors.
 
 CI also builds the DLL, the injector and the Rust binaries and checks the
@@ -731,7 +735,7 @@ release layout.
 ### Live (developer machine)
 
 `tas_test` drives the real game. `just test_live` is a short gate.
-`just test_live_full` runs 24 stages (`tas_test/src/live_suite.rs`): replay,
+`just test_live_full` runs 39 stages (`tas_test/src/live_suite.rs`): replay,
 reliability, pause and resume, speed and pace, CONT variants, input
 protection, level sequence, save and reload, menu dialogs and more.
 `just test_live_soak` repeats the same checks more times. Live tests replace

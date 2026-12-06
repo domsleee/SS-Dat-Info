@@ -23,10 +23,11 @@ CI invokes that same recipe. Prerequisites are Rust, Python, Just and Visual
 Studio's x86 C++ toolchain. Individual `just test`, `just test_tools` and
 `just test_dll` recipes remain available; unit tests do not first build the UI binary.
 Windows Rust unit tests use private unnamed mappings, never the running game's
-shared memory. The C++ policy suites compile the pure gate-policy headers
-(input gate, replay capture, gate alignment, level path, rider identity, menu
-model, race timer, setup config) into standalone executables; the script runs
-them hidden because a console window taking focus pauses a running game.
+shared memory. The 14 C++ policy suites compile the pure policy headers (controller owner,
+crash record, gate alignment, held keys, injection stamp, input gate, level
+path, mapping owner, menu model, menu stale page, replay capture, rider
+identity, setup config, shared layout) into standalone executables; the script
+runs them hidden because a console window taking focus pauses a running game.
 
 ### Captured UI regression
 
@@ -102,8 +103,9 @@ safety release, so a hold lasts as long as the pattern says.
 |---|---|---|---|
 | `speed` | no | `*** SPEED TEST PASSED ***` | 0.25x and 2x tick counts scale against 1x; speed is back at 1x afterwards. |
 | `speed-reset` | no | `*** SPEED RESET TEST PASSED ***` | After 2x REC and STOP the OFF-mode tick rate and F5 are back to normal. |
-| `catchup-speed` | no | `*** CATCH-UP SPEED OK: 64× catch-up is Nx faster than 1× ...` | Median time-to-splice at 64x versus 1x stays above the required ratio. |
+| `catchup-speed` | no | `*** CATCH-UP SPEED OK ***` | Median aligned time-to-splice at 64x and 256x versus 1x stays above the required ratios with bit-exact endpoint coordinates across all trials. |
 | `play-pace` | no | `*** PLAY-PACE OK: 1× PLAY ran at N% of native wall time ...` | 1x PLAY of a fixed frame window takes native wall time. |
+| `race-clock` | no | `*** RACE-CLOCK PASSED ***` | The game's race clock starts, never runs backward and finishes on a tick sum (1x and 8x). |
 | `video-rate [secs] [--at X Y]` | no | rate summary | Distinct frames per second reaching the screen, measured from outside the process; works with no DLL injected. |
 | `dialog-e2e` | yes | `*** DIALOG-E2E PASSED: save-dialog and menu behave at native speed end to end ***` | Real finishes that answer the save dialog No (Pico RIGHT, then Enter) in PLAY and after a CONT splice, then the main menu speed; the quit navigates by menu-document ids after one physical ESC. |
 
@@ -114,6 +116,8 @@ safety release, so a hold lasts as long as the pattern says.
 | `cont-reliability [--iterations N] [--speed X] [--splice N] [--file PATH]` | no | `*** CONT RELIABILITY PASSED: N/N splice cycles clean ***` | Repeated CONT splices at the given frame: zero drift in the replayed prefix, replay coverage and forward progress. Defaults to FE-tremendous at splice 2200. |
 | `fe-cont-reliability [--iterations N]` | no | `*** FE-CONT-RELIABILITY PASSED ***` | FE-tremendous, splices at 2200 at 12x. Default five cycles, functional suite two. |
 | `fe10065-cont [--iterations N]` | no | `*** FE-10065 CONT PASSED ***` | FE-10065, splices at 6200 at each of 64x and 256x, resume overshoot at most one frame and every resume at most 3000 ms. Default eight cycles per speed, functional suite two. |
+| `cont-resume-pace` | no | `*** CONT-RESUME-PACE PASSED ***` | A CONT resumes at 1x, 2x and 0.5x without a tick burst after the splice. |
+| `hitch-input-leak` | yes | `*** HITCH-INPUT-LEAK PASSED ***` | A frozen frame during PLAY does not let a live Pico key reach the game. |
 | `cont-hijack` | no | `*** BUG #2 PASSED: replay crossed frame N still in PLAY — no REC hijack ***` | A `continue_from_frame` written during a plain PLAY leaves it in PLAY. |
 | `cont-restart-race` | no | `*** PASS: serialised Stop→Restart is accepted by the cycle cave ***` | The product controller serializes STOP/restart/arm and the DLL acknowledges CONT. Command-overwrite behavior is tested deterministically offline. |
 | `cont-input-protection` | no | every `PASS:` line, ending `PASS: ordinary STOP releases input protection (cont_suppress_input=0)` | Live input stays blocked through the CONT restart and STOP releases it, driven through the real transport controller. |
@@ -141,6 +145,7 @@ These run on whatever track is loaded; the track guard below is skipped.
 | `load <file.tasrec>` | `loaded N ticks from PATH` | Writes a recording into shared memory and exits, for arming through the real UI afterwards; refuses while the DLL is in REC or PLAY. |
 | `menu [activate <id\|label> \| focus <id\|label> \| up \| down \| left \| right \| trigger]` | one JSON line `{"result":..,"doc":..}`, exit 0 on ok | Prints the menu document (page, selector, focusable items with labels and ids) or executes one command on the menu thread through the game's own entry points and prints the settled document. |
 | `gamestate` | six status prints | Launches or reuses the game and prints `game_in_game` with the rest of the status. |
+| `take-check` | drift summary | Compares the replay in shared memory with its recording over the whole length (reads only). |
 | `level-seq [secs]` | `*** level-seq PASSED: the seqlock is engaged and reads are coherent ***` | The DLL publishes level context through the seqlock. |
 
 ### Track guard
@@ -149,10 +154,10 @@ Every mode outside the diagnostics table asserts that the game is on Forest
 Easy before it runs and exits `1` with an explanation otherwise. On the wrong
 track the spawn is on a different map, so a replay can never match and burns
 its whole retry budget, while a fresh REC records another course. The check waits up to 12 s
-for the DLL to publish a level. Level detection is edge-driven: the DLL
-re-reads the engine's setup object when the engine cycle freezes or resumes,
-which covers every load and menu trip, with a 60 s re-read as a safety net
-against a missed edge. A level is known within a second of a track loading.
+for the DLL to publish a level. Level detection is driven by
+`caves/lifecycle_cave.hpp` (Launch/Stop/Pump hooks), reading the engine's setup
+object on race entry and clearing on exit. A level is known as soon as a track
+loads.
 
 ```powershell
 $env:TAS_TEST_LEVEL = 'AM'    # expect a different track
@@ -172,7 +177,7 @@ not classify.
 | `NO_REVIVE` | `tas_test` | `1` or `true`: never launch the game; fail when none is live. |
 | `TAS_TEST_LEVEL` | `tas_test` | Expected track code (default `FE`); `any` disables the track guard. |
 | `TAS_TEST_OUTPUT` | `tas_test` | Artifact directory; default is next to `tas_test.exe`. |
-| `TAS_PICO_PORT` | `tas_test`, `tas_ui` | Pico CDC data port (default `COM7`). |
+| `TAS_PICO_PORT` | `tas_test` | Pico CDC data port (default `COM7`). |
 | `TAS_PICO_SERIAL` | Pico updater and live-suite preflight | Select a physical board by USB serial. Discovery joins its disk and both CDC ports by PnP ancestry; multiple boards without a selector fail. Live preflight verifies files/ACK and forwards the discovered data port to children. |
 | `SSB_INTERFACE_DATA_DIR` | `tas_ui` | Root for history, recovery, recordings, settings and the session log. Without it, settings sit next to the exe in every build, and the rest defaults to `data/` next to a deployed exe, or `~/.ssb-interface` for a dev build. |
 | `SSB_INTERFACE_E2E_RECORDING`, `SSB_INTERFACE_E2E_SPLICE` | `tas_ui` | Harness-only. `cont-ui-left-spam` sets them on the UI it launches: load this recording and set From to this splice at startup. The UI refuses them without an isolated `SSB_INTERFACE_DATA_DIR`. |
@@ -214,8 +219,7 @@ just test_cont_ui_left_spam            # or: just test_cont_ui_left_spam 2200 5
 ```
 
 The mode builds `tas_ui` beside `tas_test`, closes competing UI instances,
-launches its own UI with Pico auto-connect disabled so the harness owns
-`TAS_PICO_PORT`, loads the captured 4500 recording (or `--recording PATH`)
+launches its own isolated `tas_ui`, loads the captured 4500 recording (or `--recording PATH`)
 with From set to the splice, sends F12 through the UI, verifies physical LEFT
 down/up transitions, checks first-attempt resume and an explicit zero splice
 mismatch, then stops via F11. Retries, missing verdicts, focus loss, process
@@ -242,12 +246,12 @@ refused for this lane. Preflight checks the on-disk
 DLL against the local build; this cannot identify an older DLL already injected
 in a running game. Deploy and restart before testing a native change.
 
-Use a dedicated game copy with fresh Forest Easy scores for the full lane.
-Finishing races can update scores, and an established score table can prevent
-the finish fixture from showing the "Save attack player?" prompt. Do not erase
-personal scores to make the test pass. Point `SUPREME_FOLDER` at the test copy
-and make the revival script honor it, for example
-`just --set supreme_folder 'C:\Games\Supreme-Test' final test_live_full`.
+Point `SUPREME_FOLDER` at a dedicated test game copy so live tests never touch
+your personal install, for example
+`just --set supreme_folder 'C:\Games\Supreme-Test' test_live_full`.
+`dialog-e2e` automatically backs up and swaps `Forest_Tracks_Easy_high_times.txt`
+around its run so the "Save attack player?" prompt always appears without
+touching existing scores.
 The prompt is declined using physical Pico RIGHT + Enter (`0xFC`, current
 firmware required), not Escape. Navigation then verifies Arcade followed by
 the main menu through the published `ID_BACK` item. Missing prompts, no resumed
@@ -261,8 +265,8 @@ ordinary STOP, cleared input protection and Pico key release, and restores 1x
 speed. Natural PLAY completion alone is not sufficient cleanup. A cleanup failure
 fails the stage and prevents the next child from starting.
 Preflight failures are reported separately. Timeout kills only the owned child
-process tree and fails the run. `TAS_SUITE_PID` identifies the parent to reset
-helpers; custom revival scripts must preserve it as well as `TAS_TEST_PID`.
+process tree and fails the run. `TAS_SUITE_PID` identifies the parent suite
+process to child helpers.
 The checked-in plan explicitly excludes utilities and redundant CLI wrappers;
 an offline test requires every mode to be classified. Timing gates require all
 three successful finite measurements, not a median of surviving trials.
@@ -278,9 +282,10 @@ three successful finite measurements, not a median of surviving trials.
 - **Drift:** keep the failing recording and logs, and compare the rider and
   physics-mode stamps (renderer precision, character, stance) with the live
   game before retrying. A clean retry leaves the failure unexplained.
-- **Rerolls appear:** a busy machine (a compile, or a git commit whose hook
-  runs the console tests and pauses the game) can make aligned replays diverge
-  and reroll; reproduce on an idle machine before calling it a regression.
+- **Replay diverges:** a busy machine (a compile, or a git commit whose hook
+  runs tests) or mismatched renderer/rider stamps can make aligned replays
+  diverge and abort (`ALIGN_MAX_RETRIES = 0`); reproduce on an idle machine and
+  check `diagnostics/divergence-*.json` before calling it a regression.
 - **Pico problems:** `TAS\pico\deploy.ps1 -Check` confirms the board runs the
   committed firmware; the harness releases all keys on the port before every
   run. A missing port or failed steering write fails a steered mode; fix the
@@ -289,10 +294,9 @@ three successful finite measurements, not a median of surviving trials.
   restarts the level on every input poll that sees F5 down, and a restart
   takes about 30 ms, so a held F5 re-enters the level teardown several times
   and corrupts the heap (`sr.dll+0x13568` in the srConfig unlink, freed
-  callbacks in the text-input and sound threads). `TAS_Helper.dll` releases
-  F5 the moment a restart is observed, for its own arms and for physical taps
-  (`restart_release.hpp`; the log line `Restart F5: byte up after N ms`
-  should read about 30 ms). Count `Player reset (2)` lines in `HMGEHLOG.TXT`
+  callbacks in the text-input and sound threads). `TAS_Helper.dll` drives
+  in-process restarts via `caves/f5_restart_cave.hpp` so F5 stays pulsed for
+  exactly one accept. Count `Player reset (2)` lines in `HMGEHLOG.TXT`
   per restart: one restart must add exactly one. Crash dumps land in
   `%LOCALAPPDATA%\CrashDumps`; WinDbg reads them with
   `WinDbgX -z <dump> -logo <file> -c ".ecxr; !analyze -v; kb; q"`.

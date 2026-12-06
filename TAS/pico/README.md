@@ -53,10 +53,10 @@ controllers and keep the interactive desktop available (no pending UAC prompt).
 
 ## USB connection
 
-The UI and the harness use `TAS_PICO_PORT` (default `COM7`). The UI and the
-live-suite preflight check VID `2E8A`, PID `000B` and interface `02`; a single
-`tas_test` mode run on its own opens the port without that check. These
-identify the USB interface, not the firmware version.
+The test harness (`tas_test`) uses `TAS_PICO_PORT` (default `COM7`). The
+live-suite preflight and `tas_test pico` check VID `2E8A`, PID `000B` and
+interface `02`; a single `tas_test` mode run on its own opens the port without
+that check. These identify the USB interface, not the firmware version.
 
 Use the CDC **data** interface (`MI_02`), never the CDC console (`MI_00`).
 Both have the same VID/PID; sending a mask such as `0x03` to the console can
@@ -75,11 +75,11 @@ Each byte sets the held-key mask, except the reserved commands below.
   500 ms timeout apply; this does not add Enter to the recording's input mask.
 - `0xFD` or `0xFE`: attempt to release keys, then reset the MCU using CircuitPython's
   reset API. The former register-level soft reconnect is removed. Reopen the COM
-  port after it reappears; the UI's Reset Pico button closes its stale handle.
-- `0xFF` replies with `[0x5A, release_ok, 1]` (protocol version 1). The UI Health
-  Check discards old replies and requires a fresh successful acknowledgement.
-  Older firmware without an ACK now fails this explicit check. Connecting alone
-  and the live harness's write-only port checks do not establish firmware liveness.
+  port after it reappears.
+- `0xFF` replies with `[0x5A, release_ok, 1]` (protocol version 1). `tas_test pico`
+  and `TAS/pico/test_live.ps1` discard old replies and require a fresh successful
+  acknowledgement. Older firmware without an ACK fails this explicit check.
+  Connecting alone and write-only port checks do not establish firmware liveness.
 
 The firmware processes mask edges in order, including press/release in one read.
 Reset discards the rest of its batch. Keys latch until another mask changes them
@@ -107,7 +107,8 @@ If the configured COM port is missing, check the device's current CDC data port
 before retrying. A missing port does not by itself identify a firmware crash or
 prove that the HID interface disappeared.
 
-If the port opens but keys do not work, use the UI Health Check. Reset Pico can
+If the port opens but keys do not work, run `tas_test pico` or
+`pwsh -File TAS/pico/test_live.ps1`. A software reset (`0xFD`/`0xFE`) can
 recover an executing firmware loop, but cannot reach firmware that is completely
 stuck or a device missing from USB. This rewrite does not claim to fix physical
 USB faults or every cause of replugging, and does not install an automatic reset loop.

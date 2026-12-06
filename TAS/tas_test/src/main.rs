@@ -239,7 +239,7 @@ const MODES: &[Mode] = &[
     Mode {
         name: "dialog-e2e",
         usage: "",
-        summary: "Real finishes with a Pico Escape on the save dialog, then the main menu speed",
+        summary: "Real finishes with Pico RIGHT + Enter on the save dialog, then the main menu speed",
         run: |args| no_args(args) && dialog_e2e::run(),
     },
     Mode {
