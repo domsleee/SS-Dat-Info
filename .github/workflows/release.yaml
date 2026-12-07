@@ -4,6 +4,9 @@ on:
     paths:
       - .github/workflows/release.yaml
       - Display_Config/scripts/release*.mjs
+      - Display_Config/justfile
+      - justfile
+      - rust-toolchain.toml
 name: release
 permissions:
   contents: write
@@ -21,7 +24,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - uses: extractions/setup-just@v4
-      - uses: arduino/setup-task@v3
 
       - name: Test release scripts
         run: bun test ./Display_Config/scripts/release.test.mjs
@@ -45,6 +47,10 @@ jobs:
         run: bun Display_Config/scripts/release.mjs check "${{ steps.version.outputs.version }}"
 
       - name: Build
+        env:
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+          CARGO_PROFILE_RELEASE_STRIP: symbols
         run: |
           cd Display_Config/Display_Config
           bun install --frozen-lockfile
@@ -58,7 +64,9 @@ jobs:
           $expected = @(
             "Display_Config.exe",
             "Display_Config_Resources/Display_Config_Helper.dll",
-            "Display_Config_Resources/Injector.exe"
+            "Display_Config_Resources/Injector.exe",
+            "Display_Config_Resources/TAS/TAS_Helper.dll",
+            "Display_Config_Resources/TAS/tas_ui.exe"
           )
           foreach ($file in $expected) {
             if (-not (Test-Path (Join-Path $output $file))) { throw "Build did not produce $file" }
@@ -81,6 +89,12 @@ jobs:
         with:
           name: Display_Config_${{ steps.version.outputs.version }}
           path: ${{ steps.package.outputs.zip }}
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: TAS_Helper_symbols_${{ steps.version.outputs.version }}
+          path: TAS/TAS_Helper/Release/TAS_Helper.pdb
           if-no-files-found: error
 
       - name: Create or update draft release
