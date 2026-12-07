@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 from pathlib import Path
 import re
@@ -6,6 +8,7 @@ import tempfile
 import unittest
 
 from check_no_comments import (
+    main as check_no_comments_main,
     scan_cpp,
     scan_file,
     scan_hash_config,
@@ -145,6 +148,15 @@ class NoCommentsTests(unittest.TestCase):
                 path.write_text(content, encoding="utf-8")
                 with self.subTest(filename=filename):
                     self.assertEqual(len(scan_file(path)), 1)
+
+    def test_missing_base_revision_exits_with_a_fetch_hint(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = check_no_comments_main(
+                ["check_no_comments.py", "--git-added-since", "refs/heads/no-such-base"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("git fetch", stderr.getvalue())
 
 
 if __name__ == "__main__":

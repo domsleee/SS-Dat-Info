@@ -770,6 +770,7 @@ def added_lines_since(repo_root, base_rev):
         text=True,
         encoding="utf-8",
         errors="replace",
+        stderr=subprocess.PIPE,
     )
     added = {}
     current = None
@@ -815,7 +816,12 @@ def check_git_added_since(base_rev, repo_root=REPO_ROOT):
 
 def main(argv):
     if len(argv) == 3 and argv[1] == "--git-added-since":
-        violations = check_git_added_since(argv[2])
+        try:
+            violations = check_git_added_since(argv[2])
+        except subprocess.CalledProcessError as error:
+            print(f"cannot diff against {argv[2]}: {error.stderr.strip()}", file=sys.stderr)
+            print("fetch it first, for example: git fetch origin main", file=sys.stderr)
+            return 2
     elif len(argv) == 1:
         violations = check_tas()
     else:
