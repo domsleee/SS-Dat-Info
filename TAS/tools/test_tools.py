@@ -1,15 +1,19 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import tempfile
 import unittest
 
 from check_no_comments import (
+    check_git_added_since,
     main as check_no_comments_main,
     scan_cpp,
+    scan_css,
     scan_file,
     scan_hash_config,
     scan_js,
@@ -148,6 +152,49 @@ class NoCommentsTests(unittest.TestCase):
                 path.write_text(content, encoding="utf-8")
                 with self.subTest(filename=filename):
                     self.assertEqual(len(scan_file(path)), 1)
+
+    def test_css_scanner_reads_quoted_and_unquoted_urls(self):
+        self.assertEqual(len(scan_css('a { background: url("a.png" /* bad */); }\n')), 1)
+        self.assertEqual(len(scan_css("a { background: url(foo\\'bar.png); } /* bad */\n")), 1)
+        self.assertEqual(scan_css("a { background: url(foo\\)/*not*/bar.png); }\n"), [])
+        self.assertEqual(scan_css("a { background: url(https://example.com/a.png); }\n"), [])
+        self.assertEqual(scan_css("a { background: url( 'a//b.png' ); }\n"), [])
+
+    def test_added_lines_are_measured_from_the_merge_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            empty_config = Path(tmp) / "gitconfig"
+            empty_config.write_text("", encoding="utf-8")
+            env = {
+                **os.environ,
+                "GIT_CONFIG_GLOBAL": str(empty_config),
+                "GIT_CONFIG_NOSYSTEM": "1",
+            }
+
+            def git(*args):
+                subprocess.run(
+                    ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                    check=True,
+                    capture_output=True,
+                    env=env,
+                )
+
+            git("init", "-q", "-b", "main")
+            (root / "a.toml").write_text("# old\nx = 1\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", "base")
+            git("checkout", "-q", "-b", "feature")
+            (root / "b.toml").write_text("y = 2\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", "feature")
+            git("checkout", "-q", "main")
+            (root / "a.toml").write_text("x = 1\n", encoding="utf-8")
+            git("commit", "-q", "-a", "-m", "main drops its old comment")
+            git("checkout", "-q", "feature")
+            self.assertEqual(check_git_added_since("main", repo_root=root), [])
+            (root / "b.toml").write_text("y = 2\n# new\n", encoding="utf-8")
+            self.assertEqual(len(check_git_added_since("main", repo_root=root)), 1)
 
     def test_missing_base_revision_exits_with_a_fetch_hint(self):
         stderr = io.StringIO()

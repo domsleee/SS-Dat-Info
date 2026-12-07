@@ -532,30 +532,18 @@ def scan_css(text, allow_line_comments=False):
             and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in ("_", "-")))
         ):
             i += 4
-            while i < n:
+            opening = i
+            while opening < n and text[opening] in " \t\r\n\f":
+                opening += 1
+            if opening < n and text[opening] in ('"', "'"):
+                continue
+            while i < n and text[i] != ")":
+                if text[i] == "\\" and i + 1 < n:
+                    i += 1
                 if text[i] == "\n":
                     line += 1
-                    i += 1
-                elif text[i] in ('"', "'"):
-                    q = text[i]
-                    i += 1
-                    while i < n:
-                        if text[i] == "\\" and i + 1 < n:
-                            if text[i + 1] == "\n":
-                                line += 1
-                            i += 2
-                        elif text[i] == q:
-                            i += 1
-                            break
-                        else:
-                            if text[i] == "\n":
-                                line += 1
-                            i += 1
-                elif text[i] == ")":
-                    i += 1
-                    break
-                else:
-                    i += 1
+                i += 1
+            i += 1
             continue
         if ch in ('"', "'"):
             quote = ch
@@ -764,9 +752,18 @@ def iter_tas_files(root):
         yield path
 
 
+def diff_base(repo_root, base_rev):
+    merge_base = subprocess.run(
+        ["git", "-C", str(repo_root), "merge-base", base_rev, "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    return merge_base.stdout.strip() if merge_base.returncode == 0 else base_rev
+
+
 def added_lines_since(repo_root, base_rev):
     out = subprocess.check_output(
-        ["git", "-C", str(repo_root), "diff", "-U0", base_rev, "--"],
+        ["git", "-C", str(repo_root), "diff", "-U0", diff_base(repo_root, base_rev), "--"],
         text=True,
         encoding="utf-8",
         errors="replace",
