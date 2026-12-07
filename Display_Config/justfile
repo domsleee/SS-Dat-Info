@@ -3,7 +3,10 @@ set unstable
 
 dc_profile := 'release'
 
-all: clean _build
+all: clean rust_toolchain _build
+
+rust_toolchain:
+    rustup toolchain install --no-self-update
 
 [private]
 [parallel]
