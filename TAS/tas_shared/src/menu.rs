@@ -3,17 +3,17 @@ use std::sync::atomic::Ordering;
 use crate::state::{
     load_u8, with_seqlock, TasSharedState, TAS_MENU_CMD_ACTIVATE, TAS_MENU_CMD_DOWN,
     TAS_MENU_CMD_FOCUS, TAS_MENU_CMD_LEFT, TAS_MENU_CMD_RIGHT, TAS_MENU_CMD_TARGET_MAX,
-    TAS_MENU_CMD_TRIGGER, TAS_MENU_CMD_UP, TAS_MENU_DOC_MAX, TAS_MENU_RESULT_BAD_KIND,
-    TAS_MENU_RESULT_DISABLED, TAS_MENU_RESULT_EXPIRED, TAS_MENU_RESULT_FAULT,
-    TAS_MENU_RESULT_NOT_FOCUSABLE, TAS_MENU_RESULT_NOT_FOUND, TAS_MENU_RESULT_NO_MENU,
-    TAS_MENU_RESULT_OK, TAS_MENU_RESULT_STALE_PAGE, TAS_MENU_SCREEN_MAX,
+    TAS_MENU_CMD_TRIGGER, TAS_MENU_CMD_UP, TAS_MENU_RESULT_BAD_KIND, TAS_MENU_RESULT_DISABLED,
+    TAS_MENU_RESULT_EXPIRED, TAS_MENU_RESULT_FAULT, TAS_MENU_RESULT_NOT_FOCUSABLE,
+    TAS_MENU_RESULT_NOT_FOUND, TAS_MENU_RESULT_NO_MENU, TAS_MENU_RESULT_OK,
+    TAS_MENU_RESULT_STALE_PAGE, TAS_MENU_SCREEN_MAX,
 };
 
 pub fn menu_doc(state: &TasSharedState) -> Option<String> {
     let bytes = with_seqlock(&state.menu_seq, || {
         let mut v = Vec::with_capacity(256);
-        for i in 0..TAS_MENU_DOC_MAX {
-            let b = unsafe { load_u8(&state.menu_doc[i]) };
+        for slot in &state.menu_doc {
+            let b = unsafe { load_u8(slot) };
             if b == 0 {
                 break;
             }
@@ -106,7 +106,7 @@ pub fn menu_command_result(state: &TasSharedState, seq: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::zeroed_boxed;
+    use crate::state::{zeroed_boxed, TAS_MENU_DOC_MAX};
 
     fn put_menu_doc(s: &mut TasSharedState, doc: &[u8], seq: u32) {
         s.menu_doc = [0u8; TAS_MENU_DOC_MAX];
