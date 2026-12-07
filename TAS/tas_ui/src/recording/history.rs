@@ -277,16 +277,17 @@ impl RecordingHistory {
         F: Fn(&[f32; 3]) -> Option<&'static str>,
     {
         let mut tagged = 0;
-        for i in 0..self.entries.len() {
-            if self.entries[i].level.is_some() {
+        let blob_dir = self.blob_dir.as_deref();
+        for entry in &mut self.entries {
+            if entry.level.is_some() {
                 continue;
             }
-            let spawn = match &self.entries[i].snapshot {
+            let spawn = match &entry.snapshot {
                 SnapshotSlot::Loaded { snapshot, .. } => {
                     (snapshot.recorded_count > 0).then_some(snapshot.rec_coords[0])
                 }
-                SnapshotSlot::OnDisk(blob) => self.blob_dir.as_deref().and_then(|dir| {
-                    crate::history_store::load_blob(dir, self.entries[i].entry_id, *blob)
+                SnapshotSlot::OnDisk(blob) => blob_dir.and_then(|dir| {
+                    crate::history_store::load_blob(dir, entry.entry_id, *blob)
                         .ok()
                         .and_then(|ps| ps.rec_coords.first().copied())
                 }),
@@ -296,7 +297,7 @@ impl RecordingHistory {
                 continue;
             };
             if let Some(code) = classify(&spawn) {
-                self.entries[i].level = Some(code.to_string());
+                entry.level = Some(code.to_string());
                 tagged += 1;
             }
         }

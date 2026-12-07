@@ -197,9 +197,7 @@ fn cached_timer_anchor_invalidates_when_coords_change_with_same_count() {
     {
         let s = app.conn.shared.as_mut().unwrap().state_mut();
         s.level_id = u32::MAX;
-        for i in 0..5 {
-            s.rec_coords[i] = [1.0, 2.0, 3.0];
-        }
+        s.rec_coords[..5].fill([1.0, 2.0, 3.0]);
         s.rec_coords[2] = [1.0, 2.0, 4.0];
     }
     assert_eq!(app.cached_timer_anchor(None), 2);

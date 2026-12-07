@@ -316,8 +316,8 @@ mod tests {
         let mut shared = TasSharedMemoryClient::new_test_mapping();
         let s = shared.state_mut();
         s.recorded_count = 100;
-        for t in 0..100 {
-            s.rec_coords[t] = if t < 10 {
+        for (t, slot) in s.rec_coords[..100].iter_mut().enumerate() {
+            *slot = if t < 10 {
                 [1.0, 2.0, 3.0]
             } else {
                 [t as f32, 0.0, 0.0]
@@ -326,9 +326,9 @@ mod tests {
         s.gate_index = 12;
         s.capture_ok = 1;
         s.playback_pos = 82;
-        for k in 0..90 {
+        for (k, slot) in s.play_coords[12..102].iter_mut().enumerate() {
             let y = if k < 30 { 0.0 } else { 1.0 };
-            s.play_coords[12 + k] = [(10 + k) as f32, y, 0.0];
+            *slot = [(10 + k) as f32, y, 0.0];
         }
         s.mode = TasMode::Rec as u32;
         s.continue_from_frame = 0;

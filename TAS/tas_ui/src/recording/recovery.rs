@@ -492,9 +492,7 @@ mod tests {
         assert!(persist_checkpoint(&mut store, &state, &session2, true).unwrap());
 
         state.recorded_count = 6;
-        for i in 2..6 {
-            state.input_log[i] = 0x08;
-        }
+        state.input_log[2..6].fill(0x08);
         let session6 = RecoverySessionContext::from_ticks(RecordingSessionKind::Rec, 0, 6).unwrap();
         assert!(persist_checkpoint(&mut store, &state, &session6, true).unwrap());
 

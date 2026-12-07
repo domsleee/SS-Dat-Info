@@ -62,9 +62,7 @@ pub fn write_to_shared(client: &mut TasSharedMemoryClient, rec: &LoadedRecording
     let count = rec.count as usize;
 
     state.input_log[..count].copy_from_slice(&rec.input_log);
-    for i in count..TAS_MAX_TICKS {
-        state.input_log[i] = 0;
-    }
+    state.input_log[count..TAS_MAX_TICKS].fill(0);
 
     for (i, coord) in rec.rec_coords.iter().enumerate() {
         state.rec_coords[i] = *coord;

@@ -98,8 +98,8 @@ fn unedited_cont_splice_does_not_mask_real_splice_drift() {
         let s = shared.state_mut();
         s.arm_generation = 7;
         s.recorded_count = 100;
-        for t in 0..100 {
-            s.rec_coords[t] = if t < 10 {
+        for (t, slot) in s.rec_coords[..100].iter_mut().enumerate() {
+            *slot = if t < 10 {
                 [1.0, 2.0, 3.0]
             } else {
                 [t as f32, 0.0, 0.0]
@@ -107,8 +107,8 @@ fn unedited_cont_splice_does_not_mask_real_splice_drift() {
         }
         s.gate_index = 12;
         s.capture_ok = 1;
-        for k in 0..70 {
-            s.play_coords[12 + k] = [(10 + k) as f32, 0.0, 0.0];
+        for (k, slot) in s.play_coords[12..82].iter_mut().enumerate() {
+            *slot = [(10 + k) as f32, 0.0, 0.0];
         }
         s.play_coords[81][0] += 0.5;
         s.playback_pos = 82;
@@ -156,8 +156,8 @@ fn cont_splice_with_failed_capture_keeps_existing_trajectory() {
         let s = shared.state_mut();
         s.arm_generation = 8;
         s.recorded_count = 100;
-        for t in 0..100 {
-            s.rec_coords[t] = if t < 10 {
+        for (t, slot) in s.rec_coords[..100].iter_mut().enumerate() {
+            *slot = if t < 10 {
                 [1.0, 2.0, 3.0]
             } else {
                 [t as f32, 0.0, 0.0]
@@ -165,9 +165,7 @@ fn cont_splice_with_failed_capture_keeps_existing_trajectory() {
         }
         s.gate_index = 12;
         s.capture_ok = 0;
-        for k in 0..70 {
-            s.play_coords[12 + k] = [999.0, 999.0, 999.0];
-        }
+        s.play_coords[12..82].fill([999.0, 999.0, 999.0]);
         s.playback_pos = 82;
         s.segment_start_frame = 80;
         s.mode = TasMode::Rec as u32;

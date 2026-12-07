@@ -132,9 +132,7 @@ mod tests {
     fn snapshot_restore_clears_trailing_data() {
         let mut state = tas_shared::zeroed_boxed();
         state.recorded_count = 5;
-        for i in 0..5 {
-            state.input_log[i] = 0xFF;
-        }
+        state.input_log[..5].fill(0xFF);
 
         state.recorded_count = 2;
         state.input_log[0] = 0x01;

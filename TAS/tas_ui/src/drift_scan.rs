@@ -324,9 +324,7 @@ mod tests {
         state.recorded_count = 20;
         state.playback_pos = 20;
         state.continue_from_frame = 15;
-        for i in 12..20usize {
-            state.play_coords[i] = [9.9, 0.0, 8.8];
-        }
+        state.play_coords[12..20].fill([9.9, 0.0, 8.8]);
         let mut tracker = DriftTracker::default();
         let (count, _) = tracker.scan_up_to(&state, 12);
         assert_eq!(count, 12);
@@ -344,9 +342,7 @@ mod tests {
         state.mode = TasMode::Play as u32;
         state.recorded_count = 20;
         state.playback_pos = 10;
-        for i in 0..20usize {
-            state.play_coords[i] = [0.1, 0.0, 0.2];
-        }
+        state.play_coords[..20].fill([0.1, 0.0, 0.2]);
         state.play_coords[15] = [9.9, 0.0, 8.8];
         let mut tracker = DriftTracker::default();
 
@@ -436,9 +432,7 @@ mod tests {
         state.mode = TasMode::Off as u32;
         state.recorded_count = 20;
         state.playback_pos = 20;
-        for i in 0..20 {
-            state.rec_coords[i] = [1000.0, 0.0, 2000.0];
-        }
+        state.rec_coords[..20].fill([1000.0, 0.0, 2000.0]);
         let (count, _) = tracker.scan(&state);
         assert_eq!(count, 0);
         assert_eq!(tracker.max_dx, 0.0);

@@ -91,8 +91,12 @@ pub fn run() -> bool {
         eprintln!("ERROR: Expected two segments at 0/{SPLICE_FRAME}, LEFT before the splice, RIGHT after it and a released tail");
         return false;
     }
-    for i in 0..state.segment_count as usize {
-        let b = &state.segment_boundaries[i];
+    for (i, b) in state
+        .segment_boundaries
+        .iter()
+        .enumerate()
+        .take(state.segment_count as usize)
+    {
         println!("  Boundary[{}]: frame={}", i, b.frame);
     }
 

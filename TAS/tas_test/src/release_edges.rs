@@ -95,9 +95,7 @@ fn arm_on_pending(
     harness::load_fixture(client, FIXTURE)?;
     {
         let s = client.state_mut();
-        for i in T as usize - 20..LENGTH as usize {
-            s.input_log[i] = 0;
-        }
+        s.input_log[T as usize - 20..LENGTH as usize].fill(0);
         s.input_log[T as usize..T as usize + 4].copy_from_slice(&[0x02, 0x01, 0x02, 0x00]);
         s.recorded_count = LENGTH;
         s.input_model = TAS_INPUT_MODEL_INJECTED;

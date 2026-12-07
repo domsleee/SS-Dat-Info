@@ -151,8 +151,8 @@ mod tests {
             state.play_coords[i] = [x, 0.0, z];
         }
         state.playback_pos = n as u32;
-        for i in 0..n {
-            state.input_log[i] = if (20..40).contains(&i) { 0x01 } else { 0x00 };
+        for (i, slot) in state.input_log[..n].iter_mut().enumerate() {
+            *slot = if (20..40).contains(&i) { 0x01 } else { 0x00 };
         }
         state
     }

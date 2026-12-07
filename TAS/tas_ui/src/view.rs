@@ -1161,8 +1161,8 @@ mod tests {
         state.mode = TasMode::Play as u32;
         state.recorded_count = 30;
         state.gate_align_rec = 10;
-        for t in 0..30 {
-            state.rec_coords[t] = if t < 10 {
+        for (t, slot) in state.rec_coords[..30].iter_mut().enumerate() {
+            *slot = if t < 10 {
                 [1.0, 2.0, 3.0]
             } else {
                 [(t - 10) as f32 + 10.0, 2.0, 3.0]
@@ -1173,8 +1173,8 @@ mod tests {
         assert!(drift.banner_info(&state).is_none());
 
         state.gate_index = 14;
-        for k in 0..20 {
-            state.play_coords[14 + k] = [k as f32 + 10.0, 2.0, 3.0];
+        for (k, slot) in state.play_coords[14..34].iter_mut().enumerate() {
+            *slot = [k as f32 + 10.0, 2.0, 3.0];
         }
         state.playback_pos = 34;
         state.gate_align_rec = 0;

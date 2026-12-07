@@ -23,8 +23,8 @@ fn replay_turn_swing(
         s.test_arg4_override = override_arg4;
         s.arg4_source = 0;
         s.input_model = tas_shared::TAS_INPUT_MODEL_INJECTED;
-        for i in 0..TOTAL as usize {
-            s.input_log[i] = if (STEER_START..STEER_END).contains(&i) {
+        for (i, slot) in s.input_log[..TOTAL as usize].iter_mut().enumerate() {
+            *slot = if (STEER_START..STEER_END).contains(&i) {
                 input_bits::RIGHT
             } else {
                 0
