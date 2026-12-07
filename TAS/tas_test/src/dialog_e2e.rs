@@ -13,7 +13,9 @@ const CONT_SPLICE_FRAME: u32 = 6700;
 const FINISH_APPROACH_FRAME: u32 = 6400;
 const DIALOG_IDLE_SECS: u64 = 12;
 const MAX_TICKS_PER_SEC: f64 = 140.0;
+const MIN_MENU_VIDEO_FPS: f64 = 10.0;
 const MAX_MENU_VIDEO_FPS: f64 = 30.0;
+const MIN_VIDEO_SAMPLE_HZ: f64 = 1.5 * MAX_MENU_VIDEO_FPS;
 
 const HIGH_TIMES: &str = r"Saved_Data\Forest_Tracks_Easy_high_times.txt";
 const HIGH_TIMES_BACKUP: &str = r"Saved_Data\Forest_Tracks_Easy_high_times.txt.tas-test-backup";
@@ -375,14 +377,16 @@ pub fn run() -> bool {
     let pass_c_video = video_rate::run(Some(6), None).is_some_and(|rate| {
         let pass = menu_video_passes(rate.change_hz, rate.sample_hz);
         println!(
-            "  menu video {:.1} fps sampled at {:.0} Hz (limit {:.0} fps) -> {}",
+            "  menu video {:.1} fps sampled at {:.0} Hz (native is {:.0} to {:.0} fps, sampled at {:.0} Hz or more) -> {}",
             rate.change_hz,
             rate.sample_hz,
+            MIN_MENU_VIDEO_FPS,
             MAX_MENU_VIDEO_FPS,
+            MIN_VIDEO_SAMPLE_HZ,
             if pass {
                 "native OK"
             } else {
-                "TOO FAST OR UNRESOLVED"
+                "NOT NATIVE OR UNRESOLVED"
             }
         );
         pass
@@ -419,21 +423,26 @@ pub fn run() -> bool {
 }
 
 fn menu_video_passes(change_hz: f64, sample_hz: f64) -> bool {
-    change_hz > 0.0 && change_hz <= MAX_MENU_VIDEO_FPS && sample_hz >= 2.0 * MAX_MENU_VIDEO_FPS
+    (MIN_MENU_VIDEO_FPS..=MAX_MENU_VIDEO_FPS).contains(&change_hz)
+        && sample_hz >= MIN_VIDEO_SAMPLE_HZ
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn a_sped_up_or_unresolved_menu_video_cannot_pass_as_native() {
+    fn a_sped_up_stalled_or_unresolved_menu_video_cannot_pass_as_native() {
         assert!(menu_video_passes(18.0, 400.0));
-        assert!(menu_video_passes(22.2, 400.0));
+        assert!(menu_video_passes(21.8, 165.0));
+        assert!(menu_video_passes(20.0, 59.94));
+        assert!(menu_video_passes(20.0, 50.0));
         assert!(!menu_video_passes(32.1, 400.0));
         assert!(!menu_video_passes(63.0, 400.0));
+        assert!(!menu_video_passes(59.9, 59.94));
         assert!(!menu_video_passes(0.0, 400.0));
+        assert!(!menu_video_passes(0.17, 400.0));
         assert!(!menu_video_passes(f64::NAN, 400.0));
-        assert!(!menu_video_passes(20.0, 45.0));
+        assert!(!menu_video_passes(20.0, 30.0));
     }
 
     #[test]

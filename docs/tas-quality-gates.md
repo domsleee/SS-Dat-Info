@@ -107,7 +107,7 @@ safety release, so a hold lasts as long as the pattern says.
 | `play-pace` | no | `*** PLAY-PACE OK: 1× PLAY ran at N% of native wall time ...` | 1x PLAY of a fixed frame window takes native wall time. |
 | `race-clock` | no | `*** RACE-CLOCK PASSED ***` | The game's race clock starts, never runs backward and finishes on a tick sum (1x and 8x). |
 | `video-rate [secs] [--at X Y]` | no | rate summary | Distinct frames per second reaching the screen, measured from outside the process; works with no DLL injected. |
-| `dialog-e2e` | yes | `*** DIALOG-E2E PASSED: save-dialog and menu behave at native speed end to end ***` | Real finishes that answer the save dialog No (Pico RIGHT, then Enter) in PLAY and after a CONT splice, then the main menu video rate, which must stay at or under 30 distinct frames per second (native is about 20; the sped-up menu measured 63); the quit navigates by menu-document ids after one physical ESC. |
+| `dialog-e2e` | yes | `*** DIALOG-E2E PASSED: save-dialog and menu behave at native speed end to end ***` | Real finishes that answer the save dialog No (Pico RIGHT, then Enter) in PLAY and after a CONT splice, then the main menu video rate, which must measure 10 to 30 distinct frames per second (native is about 20; the sped-up menu measured 63, and a stalled picture with one stray change measures 0.17) from a sampler running at 45 Hz or more (it reports the lower of the video rate and its own rate, so it only has to outrun the limit; 45 admits 50 and 59.94 Hz displays); the quit navigates by menu-document ids after one physical ESC. |
 
 ### CONT
 
