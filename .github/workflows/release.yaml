@@ -6,6 +6,7 @@ on:
       - Display_Config/scripts/release*.mjs
       - Display_Config/justfile
       - justfile
+      - rust-toolchain.toml
 name: release
 permissions:
   contents: write
