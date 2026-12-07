@@ -90,6 +90,12 @@ jobs:
           path: ${{ steps.package.outputs.zip }}
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: TAS_Helper_symbols_${{ steps.version.outputs.version }}
+          path: TAS/TAS_Helper/Release/TAS_Helper.pdb
+          if-no-files-found: error
+
       - name: Create or update draft release
         if: github.event_name == 'workflow_dispatch'
         env:

@@ -148,14 +148,14 @@ impl TransportRuntime {
         matches!(self.state, TransportState::Running { .. })
     }
 
-    pub(crate) fn cycle_poll_delay(&self) -> Duration {
+    pub(crate) fn cycle_poll_delay(&self, now: Instant) -> Duration {
         match &self.state {
             TransportState::Running {
                 controller,
                 phase_entered_at,
                 ..
             } if controller.needs_tight_polling() => {
-                if phase_entered_at.elapsed() >= Duration::from_millis(150) {
+                if now.saturating_duration_since(*phase_entered_at) >= Duration::from_millis(150) {
                     Duration::from_millis(16)
                 } else {
                     Duration::from_millis(2)
@@ -459,7 +459,57 @@ pub(crate) fn set_suppress_input(shared: Option<&mut TasSharedMemoryClient>, on:
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::path::{Path, PathBuf};
+
     use super::*;
+
+    struct MockClockHost {
+        now: Cell<Instant>,
+    }
+
+    impl MockClockHost {
+        fn new(start: Instant) -> Self {
+            Self {
+                now: Cell::new(start),
+            }
+        }
+
+        fn advance(&self, delta: Duration) {
+            self.now.set(self.now.get() + delta);
+        }
+    }
+
+    impl Host for MockClockHost {
+        fn now(&self) -> Instant {
+            self.now.get()
+        }
+        fn wait(&self, d: Duration) {
+            self.advance(d);
+        }
+        fn key_is_down(&self, _vk: i32) -> bool {
+            false
+        }
+        fn game_pid(&self) -> Option<u32> {
+            None
+        }
+        fn foreground_pid(&self) -> Option<u32> {
+            None
+        }
+        fn pick_load_path(&self, _level_id: u32) -> Option<PathBuf> {
+            None
+        }
+        fn pick_save_path(&self, _level: Option<&str>, _default_name: &str) -> Option<PathBuf> {
+            None
+        }
+        fn open_file(&self, _path: &Path) {}
+        fn open_folder(&self, _path: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn diagnostics_dir(&self) -> PathBuf {
+            PathBuf::new()
+        }
+    }
 
     #[test]
     fn a_catchup_asserts_its_speed_until_rec() {
@@ -476,8 +526,12 @@ mod tests {
 
     #[test]
     fn cycle_poll_delay_stays_fast_during_catchup_and_calm_during_1x_watch() {
+        let clock = MockClockHost::new(Instant::now());
         let mut transport = TransportRuntime::new(1.0);
-        assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(16));
+        assert_eq!(
+            transport.cycle_poll_delay(clock.now()),
+            Duration::from_millis(16)
+        );
         let req = ArmRequest {
             command: TasCommand::ArmContinue,
             arming_allowed: true,
@@ -497,36 +551,43 @@ mod tests {
             trajectory_ticks: u32::MAX,
         };
         transport.playback_speed = 256.0;
-        let now = Instant::now();
+        let t0 = clock.now();
         let controller = TransportController::new(cfg);
         let phase_name = controller.phase_name();
         transport.state = TransportState::Running {
             controller,
             phase_name,
-            phase_entered_at: now,
-            deadline: now + Duration::from_secs(10),
+            phase_entered_at: t0,
+            deadline: t0 + Duration::from_secs(10),
             request: req,
             pending_resume_speed: None,
         };
-        assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(2));
-        if let TransportState::Running {
-            phase_entered_at, ..
-        } = &mut transport.state
-        {
-            *phase_entered_at = now - Duration::from_millis(200);
-        }
-        assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(16));
+        assert_eq!(
+            transport.cycle_poll_delay(clock.now()),
+            Duration::from_millis(2)
+        );
+        clock.advance(Duration::from_millis(200));
+        assert_eq!(
+            transport.cycle_poll_delay(clock.now()),
+            Duration::from_millis(16)
+        );
         let mut log = crate::ui_log::UiLog::default();
         let mut shared = TasSharedMemoryClient::new_test_mapping();
         shared.state_mut().mode = TasMode::Off as u32;
         shared.state_mut().restart_state = 2;
         shared.state_mut().owner_pid = std::process::id();
         shared.state_mut().owner_result = tas_shared::TAS_OWNER_RESULT_OWNED;
-        let _ = transport.step(Some(&mut shared), &crate::host::RealHost, &mut log);
+        let _ = transport.step(Some(&mut shared), &clock, &mut log);
         assert_eq!(
-            transport.cycle_poll_delay(),
+            transport.cycle_poll_delay(clock.now()),
             Duration::from_millis(2),
             "entering a new tight-polling phase must restore fast polling"
+        );
+        clock.advance(Duration::from_millis(110));
+        assert_eq!(
+            transport.cycle_poll_delay(clock.now()),
+            Duration::from_millis(16),
+            "stalling 150ms in the new tight-polling phase must back off again"
         );
         if let TransportState::Running { controller, .. } = &mut transport.state {
             for _ in 0..8 {
@@ -549,8 +610,14 @@ mod tests {
             }
             assert!(!controller.needs_tight_polling());
         }
-        assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(8));
+        assert_eq!(
+            transport.cycle_poll_delay(clock.now()),
+            Duration::from_millis(8)
+        );
         transport.playback_speed = 1.0;
-        assert_eq!(transport.cycle_poll_delay(), Duration::from_millis(16));
+        assert_eq!(
+            transport.cycle_poll_delay(clock.now()),
+            Duration::from_millis(16)
+        );
     }
 }

@@ -2,16 +2,21 @@ import json
 from pathlib import Path
 import re
 import struct
+import tempfile
 import unittest
 
 from check_no_comments import (
     check_tas,
     scan_cpp,
+    scan_file,
     scan_hash_config,
     scan_js,
+    scan_justfile,
     scan_powershell,
     scan_python,
     scan_rust,
+    scan_vue,
+    scan_xml,
 )
 from level_points import DEFAULT_INPUT, generate
 
@@ -76,6 +81,70 @@ class NoCommentsTests(unittest.TestCase):
 
     def test_js_scanner_catches_jsdoc(self):
         self.assertEqual(len(scan_js('/** doc */\nconst u = "https://a";\n')), 1)
+
+    def test_justfile_scanner_allows_shebang_and_strings_and_catches_comments(self):
+        src = (
+            "set shell := ['pwsh', '-c']\n"
+            "# top-level comment\n"
+            "recipe:\n"
+            "    #!/usr/bin/env bash\n"
+            "    echo '# inside single quotes'\n"
+            '    echo "# inside double quotes"\n'
+            "    echo ok # trailing comment\n"
+        )
+        hits = scan_justfile(src)
+        self.assertEqual([line for line, _ in hits], [2, 7])
+
+    def test_xml_scanner_ignores_attributes_and_cdata_and_catches_comments(self):
+        src = (
+            '<Project attr="<!-- ok -->">\n'
+            "  <![CDATA[<!-- cdata ok -->]]>\n"
+            "  <!-- bad xml -->\n"
+            "  <Item>it's fine</Item>\n"
+            "  <!--\n"
+            "    multiline bad\n"
+            "  -->\n"
+            "</Project>\n"
+        )
+        hits = scan_xml(src)
+        self.assertEqual([line for line, _ in hits], [3, 5])
+
+    def test_vue_scanner_checks_template_script_and_style(self):
+        src = (
+            "<template>\n"
+            '  <div :title="a < b" text="<!-- attr ok -->">\n'
+            "    <template #activator=\"{ props }\"><span>it's ok</span></template>\n"
+            "    <!-- template bad -->\n"
+            "  </div>\n"
+            "</template>\n"
+            '<script setup lang="ts">\n'
+            'const url = "https://example.com";\n'
+            "// script bad\n"
+            "</script>\n"
+            '<style scoped lang="scss">\n'
+            ".bg { background: url(https://example.com/a.png); }\n"
+            "/* style block bad */\n"
+            "// scss line bad\n"
+            "</style>\n"
+        )
+        hits = scan_vue(src)
+        self.assertEqual([line for line, _ in hits], [4, 9, 13, 14])
+
+    def test_scan_file_dispatches_vue_justfile_and_xml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = {
+                "justfile": "build:\n    # bad\n",
+                "recipes.just": "# bad\n",
+                "App.vue": "<template><!-- bad --></template>\n",
+                "page.html": "<div><!-- bad --></div>\n",
+                "TAS_Helper.vcxproj": "<Project><!-- bad --></Project>\n",
+            }
+            for filename, content in cases.items():
+                path = root / filename
+                path.write_text(content, encoding="utf-8")
+                with self.subTest(filename=filename):
+                    self.assertEqual(len(scan_file(path)), 1)
 
     def test_tas_tree_has_no_disallowed_comments(self):
         self.assertEqual(check_tas(), [])

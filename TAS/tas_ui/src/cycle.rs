@@ -129,7 +129,7 @@ impl TasApp {
         match event {
             None | Some(CycleEvent::Done) | Some(CycleEvent::Lost) => {}
             Some(CycleEvent::Yielded) => {
-                ctx.request_repaint_after(self.transport.cycle_poll_delay())
+                ctx.request_repaint_after(self.transport.cycle_poll_delay(self.host.now()))
             }
             Some(CycleEvent::Stalled) => {
                 if let Some(shared) = self.conn.shared.as_mut() {
