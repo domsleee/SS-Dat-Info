@@ -1,5 +1,3 @@
-pub const ALIGN_MAX_RETRIES: u32 = 0;
-
 pub const ALIGN_VERIFY_FRAMES: u32 = 1024;
 
 pub const GATE_ALIGN_PRE_GATE_LEAD: u32 = 8;

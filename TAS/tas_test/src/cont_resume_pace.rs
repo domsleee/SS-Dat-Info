@@ -49,8 +49,9 @@ fn resume_at(
     replay::write_to_shared(client, rec);
     client.state_mut().cont_resume_speed = speed;
     client.state_mut().playback_speed = CATCHUP_SPEED;
-    harness::restart_continue_and_splice_inprocess(client, SPLICE_FRAME, 30)
-        .ok_or("the CONT cycle failed")?;
+    if !harness::restart_continue_and_splice_inprocess(client, SPLICE_FRAME) {
+        return Err("the CONT cycle failed".into());
+    }
     let start = Instant::now();
     while client.mode_volatile() != TasMode::Rec as u32 {
         if start.elapsed() > Duration::from_secs(10) {

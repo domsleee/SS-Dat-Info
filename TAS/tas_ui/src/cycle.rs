@@ -160,21 +160,18 @@ impl TasApp {
         if session.kind != RecordingSessionKind::Continue {
             return;
         }
-        let (attempts, via) = self
+        let verdict = match self
             .transport
             .last_outcome
             .take()
-            .unwrap_or((1, CompletedVia::Unjudged));
-        let verdict = match via {
+            .unwrap_or(CompletedVia::Unjudged)
+        {
             CompletedVia::Matched => "trajectory matched",
             CompletedVia::Unjudged => "nothing to watch",
         };
         self.push_log(&format!(
-            "CONT resumed at frame {} after {} attempt{} — {}",
-            session.start_tick,
-            attempts,
-            if attempts == 1 { "" } else { "s" },
-            verdict,
+            "CONT resumed at frame {} — {}",
+            session.start_tick, verdict,
         ));
     }
 

@@ -143,7 +143,6 @@ mod tests {
                     .map(|iteration| ContCycleResult {
                         iteration,
                         spliced: true,
-                        rerolls: 0,
                         resume_ms: 1000.0,
                         mode_rec_after_splice: true,
                         replay_coverage_ok: true,

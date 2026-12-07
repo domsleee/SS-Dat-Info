@@ -3,14 +3,12 @@ use std::thread;
 use std::time::Duration;
 use tas_shared::{TasMode, TasSharedMemoryClient, TAS_MAX_TICKS};
 
-const CONT_RESTART_RETRIES: u32 = 40;
 const FORWARD_EPS_Z: f32 = 1e-4;
 
 #[derive(Debug)]
 pub struct ContCycleResult {
     pub iteration: u32,
     pub spliced: bool,
-    pub rerolls: u32,
     pub resume_ms: f64,
     pub mode_rec_after_splice: bool,
     pub replay_coverage_ok: bool,
@@ -105,29 +103,7 @@ impl ContReliabilityReport {
 
         let spliced: Vec<&ContCycleResult> = self.results.iter().filter(|r| r.spliced).collect();
         if !spliced.is_empty() {
-            let total: u32 = spliced.iter().map(|r| r.rerolls).sum();
-            let max = spliced.iter().map(|r| r.rerolls).max().unwrap_or(0);
-            let first_try = spliced.iter().filter(|r| r.rerolls == 0).count();
-            let rerolls_list: Vec<String> = self
-                .results
-                .iter()
-                .map(|r| {
-                    if r.spliced {
-                        r.rerolls.to_string()
-                    } else {
-                        "x".into()
-                    }
-                })
-                .collect();
             println!();
-            println!(
-                "Rerolls: first-try {}/{} | mean {:.1} | worst {} | per-cycle [{}]",
-                first_try,
-                spliced.len(),
-                total as f64 / spliced.len() as f64,
-                max,
-                rerolls_list.join(" ")
-            );
             let resume_times: Vec<f64> = spliced.iter().map(|r| r.resume_ms).collect();
             let rmin = resume_times.iter().cloned().fold(f64::INFINITY, f64::min);
             let rmax = resume_times.iter().cloned().fold(0.0_f64, f64::max);
@@ -267,7 +243,6 @@ fn restore_baseline(
 fn assess_splice(
     client: &TasSharedMemoryClient,
     iteration: u32,
-    rerolls: u32,
     resume_ms: f64,
     splice_frame: u32,
     baseline_rec_coords: &[[f32; 3]],
@@ -338,7 +313,6 @@ fn assess_splice(
     ContCycleResult {
         iteration,
         spliced: true,
-        rerolls,
         resume_ms,
         mode_rec_after_splice: state.mode == TasMode::Rec as u32,
         replay_coverage_ok,
@@ -358,7 +332,6 @@ fn failed_splice(iteration: u32, resume_ms: f64) -> ContCycleResult {
     ContCycleResult {
         iteration,
         spliced: false,
-        rerolls: 0,
         resume_ms,
         mode_rec_after_splice: false,
         replay_coverage_ok: false,
@@ -444,25 +417,13 @@ pub fn run(
         client.state_mut().playback_speed = speed;
         client.state_mut().cont_resume_speed = 1.0;
         let resume_t0 = std::time::Instant::now();
-        let splice_result = harness::restart_continue_and_splice_inprocess(
-            &mut client,
-            splice_frame,
-            CONT_RESTART_RETRIES,
-        );
+        let spliced = harness::restart_continue_and_splice_inprocess(&mut client, splice_frame);
         let resume_ms = resume_t0.elapsed().as_secs_f64() * 1000.0;
-        results.push(match splice_result {
-            Some(rerolls) => assess_splice(
-                &client,
-                i,
-                rerolls,
-                resume_ms,
-                splice_frame,
-                &baseline_rec_coords,
-            ),
-            None => {
-                println!("  Splice failed before REC transition");
-                failed_splice(i, resume_ms)
-            }
+        results.push(if spliced {
+            assess_splice(&client, i, resume_ms, splice_frame, &baseline_rec_coords)
+        } else {
+            println!("  Splice failed before REC transition");
+            failed_splice(i, resume_ms)
         });
 
         harness::stop(&mut client);

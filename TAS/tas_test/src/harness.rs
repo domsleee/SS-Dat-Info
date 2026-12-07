@@ -315,7 +315,7 @@ fn drive_cycle(
     client: &mut TasSharedMemoryClient,
     cfg: tas_shared::transport::ArmConfig,
     label: &str,
-) -> Option<u32> {
+) -> bool {
     use tas_shared::transport::{StepOutcome, TransportController};
 
     let mut controller = TransportController::new(cfg);
@@ -323,15 +323,15 @@ fn drive_cycle(
     dismiss_save_dialog();
 
     let replay_secs = WATCH_TIMEOUT_SECS / (cfg.speed as f64).clamp(0.05, 1.0);
-    let per_attempt = Duration::from_secs_f64(RESTART_TIMEOUT_SECS as f64 + replay_secs);
-    let mut attempt_deadline = Instant::now() + per_attempt;
+    let deadline =
+        Instant::now() + Duration::from_secs_f64(RESTART_TIMEOUT_SECS as f64 + replay_secs);
     loop {
         match controller.step(client) {
             StepOutcome::InProgress => {
-                if Instant::now() > attempt_deadline {
+                if Instant::now() > deadline {
                     let st = client.state();
                     eprintln!(
-                        "  ERROR: {} attempt stalled in {} | mode={} restart_state={} playback_pos={} arm_generation={} recorded={}",
+                        "  ERROR: {} stalled in {} | mode={} restart_state={} playback_pos={} arm_generation={} recorded={}",
                         label,
                         controller.phase_name(),
                         st.mode,
@@ -341,23 +341,15 @@ fn drive_cycle(
                         st.recorded_count
                     );
                     client.send_command(TasCommand::Stop);
-                    return None;
+                    return false;
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            StepOutcome::Reroll { attempt, observed } => {
-                println!(
-                    "  Retry {}/{}: {} watcher reroll (first mismatch at gate+{:?})",
-                    attempt, cfg.max_retries, label, observed
-                );
-                dismiss_save_dialog();
-                attempt_deadline = Instant::now() + per_attempt;
-            }
-            StepOutcome::Done { retries_used, .. } => return Some(retries_used),
+            StepOutcome::Done { .. } => return true,
             StepOutcome::Aborted { reason } => {
                 eprintln!("  ERROR: {} aborted: {}", label, reason);
                 stop(client);
-                return None;
+                return false;
             }
         }
     }
@@ -375,16 +367,15 @@ pub fn restart_play_aligned_inprocess(client: &mut TasSharedMemoryClient) -> Opt
         speed: client.state().playback_speed.max(1.0),
         continue_from_frame: 0,
         gate_align_rec: rec_gate,
-        max_retries: tas_shared::align::ALIGN_MAX_RETRIES,
         input_model: client.state().input_model,
         trajectory_ticks: u32::MAX,
     };
-    let retries_used = drive_cycle(client, cfg, "PLAY")?;
+    if !drive_cycle(client, cfg, "PLAY") {
+        return None;
+    }
     let gate = client.state().gate_index;
     println!(
-        "  Aligned PLAY watcher accepted after {} retr{}: recording gate {}, live gate {} (offset {:+})",
-        retries_used,
-        if retries_used == 1 { "y" } else { "ies" },
+        "  Aligned PLAY watcher accepted: recording gate {}, live gate {} (offset {:+})",
         rec_gate,
         gate,
         gate as i64 - rec_gate as i64
@@ -834,8 +825,7 @@ pub fn wait_continue_splice(client: &TasSharedMemoryClient, splice_frame: u32) -
 pub fn restart_continue_and_splice_inprocess(
     client: &mut TasSharedMemoryClient,
     splice_frame: u32,
-    max_retries: u32,
-) -> Option<u32> {
+) -> bool {
     use tas_shared::transport::{Arm, ArmConfig};
 
     let gate_align_rec = {
@@ -848,16 +838,14 @@ pub fn restart_continue_and_splice_inprocess(
         speed: client.state().playback_speed,
         continue_from_frame: splice_frame,
         gate_align_rec,
-        max_retries,
         input_model: client.state().input_model,
         trajectory_ticks: u32::MAX,
     };
-    let retries_used = drive_cycle(client, cfg, "CONT")?;
-    println!(
-        "  CONT prefix accepted after {} reroll(s), waiting for splice...",
-        retries_used
-    );
-    wait_continue_splice(client, splice_frame).then_some(retries_used)
+    if !drive_cycle(client, cfg, "CONT") {
+        return false;
+    }
+    println!("  CONT prefix accepted, waiting for splice...");
+    wait_continue_splice(client, splice_frame)
 }
 
 pub fn drive_pico_steps(steps: &[crate::patterns::PatternStep]) -> Result<(), String> {

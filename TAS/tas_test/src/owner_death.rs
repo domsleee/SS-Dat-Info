@@ -221,7 +221,6 @@ fn aligned_play(client: &TasSharedMemoryClient) -> ArmConfig {
         speed: 1.0,
         continue_from_frame: 0,
         gate_align_rec: gate,
-        max_retries: 0,
         input_model: s.input_model,
         trajectory_ticks: u32::MAX,
     }

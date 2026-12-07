@@ -313,8 +313,7 @@ pub fn run() -> bool {
     replay::write_to_shared(&mut client, &loaded);
     client.state_mut().cont_resume_speed = 1.0;
     client.state_mut().playback_speed = 64.0;
-    if harness::restart_continue_and_splice_inprocess(&mut client, CONT_SPLICE_FRAME, 30).is_none()
-    {
+    if !harness::restart_continue_and_splice_inprocess(&mut client, CONT_SPLICE_FRAME) {
         eprintln!("ERROR: CONT cycle failed");
         return false;
     }

@@ -156,7 +156,7 @@ fn play_refuses_another_rider_or_precision() {
 fn a_cont_summary_never_reports_an_earlier_cycles_outcome() {
     use tas_shared::transport::CompletedVia;
     let mut app = idle_in_level_app(100);
-    app.transport.last_outcome = Some((3, CompletedVia::Matched));
+    app.transport.last_outcome = Some(CompletedVia::Matched);
     app.view.continue_from_frame = 50;
     app.queue_restart_then(TasCommand::ArmContinue);
     assert!(app.transport.is_running());
@@ -171,7 +171,7 @@ fn a_cont_summary_never_reports_an_earlier_cycles_outcome() {
         .find(|l| l.contains("CONT resumed at frame 50"))
         .cloned()
         .expect("a summary");
-    assert!(!summary.contains("3 attempts"), "{summary}");
+    assert!(summary.contains("nothing to watch"), "{summary}");
 }
 
 #[test]

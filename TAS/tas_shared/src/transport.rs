@@ -25,7 +25,6 @@ pub struct ArmConfig {
     pub speed: f32,
     pub continue_from_frame: u32,
     pub gate_align_rec: u32,
-    pub max_retries: u32,
     pub input_model: u32,
     pub trajectory_ticks: u32,
 }
@@ -68,17 +67,8 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepOutcome {
     InProgress,
-    Reroll {
-        attempt: u32,
-        observed: Option<u32>,
-    },
-    Done {
-        retries_used: u32,
-        completed_via: CompletedVia,
-    },
-    Aborted {
-        reason: String,
-    },
+    Done { completed_via: CompletedVia },
+    Aborted { reason: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +80,6 @@ pub enum CompletedVia {
 pub struct TransportController {
     cfg: ArmConfig,
     phase: Phase,
-    retries_used: u32,
     completed_via: CompletedVia,
     arm_generation_at_arm: u32,
     verified_frames: usize,
@@ -103,7 +92,6 @@ impl TransportController {
         Self {
             cfg,
             phase: Phase::Start,
-            retries_used: 0,
             completed_via: CompletedVia::Unjudged,
             arm_generation_at_arm: 0,
             verified_frames: 0,
@@ -273,7 +261,7 @@ impl TransportController {
                         return StepOutcome::InProgress;
                     }
                     if !port.capture_ok() {
-                        return self.reroll(port, "spawn capture was incomplete".to_string(), None);
+                        return self.abort_replay(port, "spawn capture was incomplete");
                     }
                     let spawn_matches =
                         match (port.play_coords().first(), port.rec_coords().first()) {
@@ -285,11 +273,7 @@ impl TransportController {
                             _ => false,
                         };
                     if !spawn_matches {
-                        return self.reroll(
-                            port,
-                            "spawn differs from the recording".to_string(),
-                            Some(0),
-                        );
+                        return self.abort_replay(port, "spawn differs from the recording");
                     }
                     if is_cont {
                         port.approve_cont_splice();
@@ -310,11 +294,9 @@ impl TransportController {
                 );
                 self.verified_frames = verified;
                 match verdict {
-                    AlignVerdict::Pending if replay_ended => self.reroll(
-                        port,
-                        "aligned replay ended before its watcher completed".to_string(),
-                        None,
-                    ),
+                    AlignVerdict::Pending if replay_ended => {
+                        self.abort_replay(port, "aligned replay ended before its watcher completed")
+                    }
                     AlignVerdict::Pending => StepOutcome::InProgress,
                     AlignVerdict::Matched => {
                         if is_cont {
@@ -333,22 +315,16 @@ impl TransportController {
                             ),
                             None => "an unknown frame".to_string(),
                         };
-                        self.reroll(port, format!("replay diverged at {detail}"), at)
+                        self.abort_replay(port, &format!("replay diverged at {detail}"))
                     }
-                    AlignVerdict::CaptureFailed => self.reroll(
-                        port,
-                        "aligned trajectory capture was incomplete".to_string(),
-                        None,
-                    ),
-                    AlignVerdict::MissingTrajectory => self.reroll(
-                        port,
-                        "recording has no gate-relative trajectory to watch".to_string(),
-                        None,
-                    ),
+                    AlignVerdict::CaptureFailed => {
+                        self.abort_replay(port, "aligned trajectory capture was incomplete")
+                    }
+                    AlignVerdict::MissingTrajectory => self
+                        .abort_replay(port, "recording has no gate-relative trajectory to watch"),
                 }
             }
             Phase::Done => StepOutcome::Done {
-                retries_used: self.retries_used,
                 completed_via: self.completed_via,
             },
             Phase::Aborted => StepOutcome::Aborted {
@@ -360,10 +336,7 @@ impl TransportController {
     fn finish(&mut self, via: CompletedVia) -> StepOutcome {
         self.completed_via = via;
         self.phase = Phase::Done;
-        StepOutcome::Done {
-            retries_used: self.retries_used,
-            completed_via: via,
-        }
+        StepOutcome::Done { completed_via: via }
     }
 
     fn restart_stop_command(&self) -> TasCommand {
@@ -374,28 +347,11 @@ impl TransportController {
         }
     }
 
-    fn reroll(
-        &mut self,
-        port: &mut impl TransportPort,
-        detail: String,
-        observed: Option<u32>,
-    ) -> StepOutcome {
-        if self.retries_used == self.cfg.max_retries {
-            port.send_command(TasCommand::Stop);
-            self.phase = Phase::Aborted;
-            let reason = if self.cfg.max_retries == 0 {
-                format!("{detail}; a replay must match, so this is a TAS bug (not retried)")
-            } else {
-                format!("{} after {} retries", detail, self.cfg.max_retries)
-            };
-            return StepOutcome::Aborted { reason };
-        }
-        self.retries_used += 1;
-        port.send_command(self.restart_stop_command());
-        self.phase = Phase::StopWaitAck;
-        StepOutcome::Reroll {
-            attempt: self.retries_used,
-            observed,
+    fn abort_replay(&mut self, port: &mut impl TransportPort, detail: &str) -> StepOutcome {
+        port.send_command(TasCommand::Stop);
+        self.phase = Phase::Aborted;
+        StepOutcome::Aborted {
+            reason: format!("{detail}; a replay must match, so this is a TAS bug"),
         }
     }
 }
@@ -498,13 +454,12 @@ mod tests {
         }
     }
 
-    fn cfg(arm: Arm, max_retries: u32) -> ArmConfig {
+    fn cfg(arm: Arm) -> ArmConfig {
         ArmConfig {
             arm,
             speed: 12.0,
             continue_from_frame: if arm == Arm::Continue { 320 } else { 0 },
             gate_align_rec: 0,
-            max_retries,
             input_model: crate::TAS_INPUT_MODEL_INJECTED,
             trajectory_ticks: u32::MAX,
         }
@@ -517,7 +472,7 @@ mod tests {
             command_busy: true,
             ..Default::default()
         };
-        let mut c = TransportController::new(cfg(Arm::Rec, 0));
+        let mut c = TransportController::new(cfg(Arm::Rec));
 
         assert_eq!(c.step(&mut p), StepOutcome::InProgress);
         assert_eq!(p.commands, vec![TasCommand::Stop]);
@@ -539,7 +494,6 @@ mod tests {
         assert_eq!(
             c.step(&mut p),
             StepOutcome::Done {
-                retries_used: 0,
                 completed_via: CompletedVia::Unjudged
             }
         );
@@ -565,7 +519,7 @@ mod tests {
             capture_ok_flag: true,
             ..Default::default()
         };
-        let mut config = cfg(Arm::Play, 1);
+        let mut config = cfg(Arm::Play);
         config.gate_align_rec = 299;
         let mut c = TransportController::new(config);
         assert_eq!(c.step(&mut p), StepOutcome::InProgress);
@@ -599,14 +553,13 @@ mod tests {
         assert_eq!(
             c.step(&mut p),
             StepOutcome::Done {
-                retries_used: 0,
                 completed_via: CompletedVia::Matched
             }
         );
     }
 
     #[test]
-    fn aligned_play_rerolls_hidden_state_mismatch_then_accepts_exact_retry() {
+    fn aligned_play_aborts_on_a_one_bit_trajectory_mismatch_and_never_restarts() {
         let (mut play_coords, rec_coords) = aligned_trajectory(299, 297, 101);
         play_coords[297][1] = f32::from_bits(play_coords[297][1].to_bits() + 1);
         let mut p = FakePort {
@@ -618,40 +571,20 @@ mod tests {
             capture_ok_flag: true,
             ..Default::default()
         };
-        let mut config = cfg(Arm::Play, 1);
+        let mut config = cfg(Arm::Play);
         config.gate_align_rec = 299;
         let mut c = TransportController::new(config);
         drive_to_judge(&mut c, &mut p);
 
-        assert_eq!(
-            c.step(&mut p),
-            StepOutcome::Reroll {
-                attempt: 1,
-                observed: Some(0),
-            }
-        );
-        assert_eq!(
-            p.gate_align_rec, 299,
-            "reroll STOP must not clear alignment before mode is OFF"
-        );
-
-        drive_reroll_to_judge(&mut c, &mut p);
-        let (play_coords, rec_coords) = aligned_trajectory(299, 300, 101);
-        p.gate_index = 300;
-        p.playback_pos = 401;
-        p.play_coords = play_coords;
-        p.rec_coords = rec_coords;
-        assert_eq!(
-            c.step(&mut p),
-            StepOutcome::Done {
-                retries_used: 1,
-                completed_via: CompletedVia::Matched
-            }
-        );
+        assert_aborts_with_stop(&mut c, &mut p, "diverged");
+        let sent = p.commands.len();
+        p.mode = TasMode::Off as u32;
+        assert!(matches!(c.step(&mut p), StepOutcome::Aborted { .. }));
+        assert_eq!(p.commands.len(), sent, "an aborted replay is not retried");
     }
 
     #[test]
-    fn aligned_play_rerolls_if_replay_ends_before_watcher_completes() {
+    fn aligned_play_aborts_if_replay_ends_before_watcher_completes() {
         let (play_coords, rec_coords) = aligned_trajectory(299, 297, 64);
         let mut p = FakePort {
             gate_index: 297,
@@ -662,19 +595,22 @@ mod tests {
             capture_ok_flag: true,
             ..Default::default()
         };
-        let mut config = cfg(Arm::Play, 1);
+        let mut config = cfg(Arm::Play);
         config.gate_align_rec = 299;
         let mut c = TransportController::new(config);
         drive_to_judge(&mut c, &mut p);
         p.mode = TasMode::Off as u32;
 
-        assert!(matches!(
-            c.step(&mut p),
-            StepOutcome::Reroll {
-                attempt: 1,
-                observed: None,
-            }
-        ));
+        assert_aborts_with_stop(&mut c, &mut p, "ended before its watcher completed");
+    }
+
+    fn assert_aborts_with_stop(c: &mut TransportController, p: &mut FakePort, expected: &str) {
+        match c.step(p) {
+            StepOutcome::Aborted { reason } => assert!(reason.contains(expected), "{reason}"),
+            other => panic!("expected Aborted, got {other:?}"),
+        }
+        assert_eq!(p.commands.last(), Some(&TasCommand::Stop));
+        assert!(c.is_terminal());
     }
 
     fn drive_to_judge(c: &mut TransportController, p: &mut FakePort) {
@@ -688,22 +624,13 @@ mod tests {
         p.mode = TasMode::Play as u32;
     }
 
-    fn drive_reroll_to_judge(c: &mut TransportController, p: &mut FakePort) {
-        p.mode = TasMode::Off as u32;
-        p.command_busy = false;
-        c.step(p);
-        p.restart_state = 2;
-        c.step(p);
-        p.mode = TasMode::Play as u32;
-    }
-
     #[test]
     fn play_without_a_gate_finishes_unjudged() {
         let mut p = FakePort {
             mode: TasMode::Rec as u32,
             ..Default::default()
         };
-        let mut c = TransportController::new(cfg(Arm::Play, 30));
+        let mut c = TransportController::new(cfg(Arm::Play));
         c.step(&mut p);
         p.mode = TasMode::Off as u32;
         c.step(&mut p);
@@ -712,7 +639,6 @@ mod tests {
         assert_eq!(
             c.step(&mut p),
             StepOutcome::Done {
-                retries_used: 0,
                 completed_via: CompletedVia::Unjudged
             }
         );
@@ -731,8 +657,8 @@ mod tests {
         }
     }
 
-    fn aligned_cont(splice: u32, max_retries: u32) -> TransportController {
-        let mut config = cfg(Arm::Continue, max_retries);
+    fn aligned_cont(splice: u32) -> TransportController {
+        let mut config = cfg(Arm::Continue);
         config.continue_from_frame = splice;
         config.gate_align_rec = 299;
         TransportController::new(config)
@@ -741,7 +667,7 @@ mod tests {
     #[test]
     fn aligned_cont_just_past_the_gate_is_watched_then_approved() {
         let mut p = aligned_port(101);
-        let mut c = aligned_cont(300, 1);
+        let mut c = aligned_cont(300);
         drive_to_judge(&mut c, &mut p);
         assert_eq!(p.continue_from_frame, 300, "splice handed to the game");
         p.playback_pos = 297;
@@ -751,7 +677,6 @@ mod tests {
         assert_eq!(
             c.step(&mut p),
             StepOutcome::Done {
-                retries_used: 0,
                 completed_via: CompletedVia::Matched
             }
         );
@@ -761,7 +686,7 @@ mod tests {
     #[test]
     fn aligned_cont_inside_the_countdown_checks_the_spawn_then_approves() {
         let mut p = aligned_port(101);
-        let mut c = aligned_cont(250, 1);
+        let mut c = aligned_cont(250);
         drive_to_judge(&mut c, &mut p);
         assert_eq!(
             c.step(&mut p),
@@ -772,7 +697,6 @@ mod tests {
         assert_eq!(
             c.step(&mut p),
             StepOutcome::Done {
-                retries_used: 0,
                 completed_via: CompletedVia::Unjudged
             }
         );
@@ -784,7 +708,7 @@ mod tests {
         for arm in [Arm::Play, Arm::Continue] {
             let mut p = aligned_port(101);
             p.play_coords[297 + 30][0] += 1.0;
-            let mut config = cfg(arm, 0);
+            let mut config = cfg(arm);
             config.gate_align_rec = 299;
             config.continue_from_frame = if arm == Arm::Continue { 380 } else { 0 };
             config.trajectory_ticks = 320;
@@ -796,7 +720,6 @@ mod tests {
             assert_eq!(
                 c.step(&mut p),
                 StepOutcome::Done {
-                    retries_used: 0,
                     completed_via: CompletedVia::Matched
                 },
                 "{arm:?}"
@@ -809,7 +732,7 @@ mod tests {
     fn a_take_edited_inside_the_countdown_checks_the_spawn() {
         let mut p = aligned_port(101);
         p.play_coords[297 + 5][0] += 1.0;
-        let mut config = cfg(Arm::Play, 0);
+        let mut config = cfg(Arm::Play);
         config.gate_align_rec = 299;
         config.trajectory_ticks = 250;
         let mut c = TransportController::new(config);
@@ -818,7 +741,6 @@ mod tests {
         assert_eq!(
             c.step(&mut p),
             StepOutcome::Done {
-                retries_used: 0,
                 completed_via: CompletedVia::Unjudged
             }
         );
@@ -826,53 +748,31 @@ mod tests {
     }
 
     #[test]
-    fn aligned_cont_inside_the_countdown_rerolls_a_wrong_spawn() {
+    fn aligned_cont_inside_the_countdown_aborts_on_a_wrong_spawn() {
         let mut p = aligned_port(101);
         p.play_coords[0][0] = f32::from_bits(p.play_coords[0][0].to_bits() + 1);
-        let mut c = aligned_cont(250, 1);
+        let mut c = aligned_cont(250);
         drive_to_judge(&mut c, &mut p);
         p.playback_pos = 10;
-        assert!(matches!(
-            c.step(&mut p),
-            StepOutcome::Reroll {
-                attempt: 1,
-                observed: Some(0)
-            }
-        ));
+        assert_aborts_with_stop(&mut c, &mut p, "spawn differs");
         assert!(!p.splice_approved);
     }
 
     #[test]
-    fn aligned_cont_reroll_restores_the_splice_then_aborts_when_out_of_retries() {
+    fn aligned_cont_aborts_on_divergence_without_approving_the_splice() {
         let mut p = aligned_port(101);
         p.play_coords[297][0] += 1.0;
-        let mut c = aligned_cont(320, 1);
+        let mut c = aligned_cont(320);
         drive_to_judge(&mut c, &mut p);
         p.playback_pos = 298;
-        p.continue_from_frame = 0;
-        assert!(matches!(
-            c.step(&mut p),
-            StepOutcome::Reroll { attempt: 1, .. }
-        ));
-        assert_eq!(
-            p.continue_from_frame, 0,
-            "reroll STOP must not stage splice before restart"
-        );
-        drive_reroll_to_judge(&mut c, &mut p);
-        assert_eq!(p.continue_from_frame, 320, "splice re-asserted on reroll");
-        p.playback_pos = 298;
-        match c.step(&mut p) {
-            StepOutcome::Aborted { reason } => assert!(reason.contains("diverged"), "{reason}"),
-            other => panic!("expected Aborted, got {:?}", other),
-        }
+        assert_aborts_with_stop(&mut c, &mut p, "diverged");
         assert!(!p.splice_approved);
-        assert!(c.is_terminal());
     }
 
     #[test]
     fn judge_finishes_when_play_mode_is_never_observed() {
         let mut p = aligned_port(101);
-        let mut config = cfg(Arm::Play, 1);
+        let mut config = cfg(Arm::Play);
         config.gate_align_rec = 299;
         let mut c = TransportController::new(config);
         drive_to_judge(&mut c, &mut p);
@@ -881,7 +781,6 @@ mod tests {
         assert_eq!(
             c.step(&mut p),
             StepOutcome::Done {
-                retries_used: 0,
                 completed_via: CompletedVia::Matched
             }
         );
@@ -890,7 +789,7 @@ mod tests {
     #[test]
     fn rec_while_watching_aborts_instead_of_matching() {
         let mut p = aligned_port(101);
-        let mut c = aligned_cont(320, 30);
+        let mut c = aligned_cont(320);
         drive_to_judge(&mut c, &mut p);
         p.mode = TasMode::Rec as u32;
         p.playback_pos = 100;
@@ -902,7 +801,7 @@ mod tests {
     #[test]
     fn a_refused_arm_aborts_rather_than_reporting_success() {
         let mut p = aligned_port(101);
-        let mut c = aligned_cont(320, 30);
+        let mut c = aligned_cont(320);
         drive_to_judge(&mut c, &mut p);
         p.mode = TasMode::Off as u32;
         p.playback_pos = 0;
@@ -915,7 +814,7 @@ mod tests {
             owner_answer: Some(None),
             ..Default::default()
         };
-        let mut c = TransportController::new(cfg(Arm::Play, 0));
+        let mut c = TransportController::new(cfg(Arm::Play));
         assert_eq!(c.step(&mut p), StepOutcome::InProgress);
         assert_eq!(p.owner_requests, vec![TAS_OWNER_ACQUIRE]);
         assert!(
@@ -940,7 +839,7 @@ mod tests {
             owner_answer: Some(Some(OwnerAnswer::Busy { owner_pid: 77 })),
             ..Default::default()
         };
-        let mut c = TransportController::new(cfg(Arm::Play, 0));
+        let mut c = TransportController::new(cfg(Arm::Play));
         match c.step(&mut p) {
             StepOutcome::Aborted { reason } => assert!(reason.contains("pid 77"), "{reason}"),
             other => panic!("expected Aborted, got {other:?}"),
@@ -963,7 +862,7 @@ mod tests {
             owner_answer: Some(None),
             ..Default::default()
         };
-        let mut c = TransportController::new(cfg(Arm::Play, 0));
+        let mut c = TransportController::new(cfg(Arm::Play));
         assert_eq!(c.step(&mut p), StepOutcome::InProgress);
         assert_eq!(p.playback_speed, 0.0);
         c.release(&mut p);
@@ -974,7 +873,7 @@ mod tests {
     #[test]
     fn unaligned_refused_cont_arm_aborts() {
         let mut p = FakePort::default();
-        let mut c = TransportController::new(cfg(Arm::Continue, 0));
+        let mut c = TransportController::new(cfg(Arm::Continue));
         c.step(&mut p);
         c.step(&mut p);
         p.restart_state = 2;
@@ -990,7 +889,7 @@ mod tests {
         let mut p = aligned_port(101);
         p.play_coords[0] = [f32::NAN, 0.0, 0.0];
         p.rec_coords[0] = [f32::NAN, 0.0, 0.0];
-        let mut c = aligned_cont(250, 0);
+        let mut c = aligned_cont(250);
         drive_to_judge(&mut c, &mut p);
         p.playback_pos = 10;
         assert!(matches!(c.step(&mut p), StepOutcome::Aborted { .. }));
@@ -1000,7 +899,7 @@ mod tests {
     #[test]
     fn a_finished_cycle_releases_ownership_once() {
         let mut p = FakePort::default();
-        let mut c = TransportController::new(cfg(Arm::Rec, 0));
+        let mut c = TransportController::new(cfg(Arm::Rec));
         for _ in 0..20 {
             if matches!(p.commands.last(), Some(TasCommand::Restart)) {
                 p.restart_state = 2;
@@ -1019,7 +918,7 @@ mod tests {
     #[test]
     fn a_cancelled_cycle_releases_ownership() {
         let mut p = FakePort::default();
-        let mut c = TransportController::new(cfg(Arm::Play, 0));
+        let mut c = TransportController::new(cfg(Arm::Play));
         c.step(&mut p);
         assert!(!c.is_terminal());
         c.release(&mut p);
@@ -1033,7 +932,7 @@ mod tests {
             input_model: crate::TAS_INPUT_MODEL_INJECTED,
             ..Default::default()
         };
-        let mut config = cfg(Arm::Play, 0);
+        let mut config = cfg(Arm::Play);
         config.input_model = crate::TAS_INPUT_MODEL_HELD;
         let mut c = TransportController::new(config);
         c.step(&mut p);

@@ -32,9 +32,11 @@ fn convert_and_replay(client: &mut TasSharedMemoryClient) -> Result<String, Stri
             patterns::build_from_explicit(&[(HELD, 700), (0x00, 30), (0x02, 40), (0x00, 60)]);
         harness::drive_pico_steps(&steps)
     });
-    let spliced = harness::restart_continue_and_splice_inprocess(client, SPLICE, 0);
+    let spliced = harness::restart_continue_and_splice_inprocess(client, SPLICE);
     let driven = keys.join().map_err(|_| "the Pico thread panicked")?;
-    spliced.ok_or("the CONT did not splice")?;
+    if !spliced {
+        return Err("the CONT did not splice".into());
+    }
     driven?;
     thread::sleep(Duration::from_millis(200));
     if client.state().input_model != TAS_INPUT_MODEL_HELD {

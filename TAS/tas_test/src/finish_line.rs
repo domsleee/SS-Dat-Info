@@ -129,8 +129,9 @@ fn rec_through_finish(
     client.state_mut().playback_speed = 8.0;
     client.state_mut().cont_resume_speed = 1.0;
     let before = seq(client);
-    harness::restart_continue_and_splice_inprocess(client, splice, 0)
-        .ok_or("the CONT did not splice")?;
+    if !harness::restart_continue_and_splice_inprocess(client, splice) {
+        return Err("the CONT did not splice".into());
+    }
     let finish = wait_finish(client, before, TasMode::Rec)?;
     thread::sleep(Duration::from_millis(300));
     harness::stop(client);

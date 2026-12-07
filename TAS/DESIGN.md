@@ -35,7 +35,7 @@ re-simulation match the original exactly.
   harness. Only one may drive a game at a time.
 - **Arm**: tell the DLL to start REC, PLAY or CONT.
 - **Transport cycle**: the stop, restart, arm and (for a replay) check
-  sequence that starts REC, PLAY or CONT, including any retries.
+  sequence that starts REC, PLAY or CONT.
 - **Gate**: the first tick where the boarder leaves the spawn point.
 - **Splice**: the tick where a CONT switches from replaying to recording.
 
@@ -153,8 +153,7 @@ recording or the CONT prefix is shorter). If they differ, or a position read
 failed, the cycle aborts: a replay must match, so a divergence is a TAS bug,
 not bad luck to retry. The abort names the first differing tick and both
 positions, and the UI saves both trajectories over the window to
-`diagnostics/divergence-<unix time>.json`. (Aligned replays used to be
-retried up to 30 times; 84 watched replays in `live-full` needed none.)
+`diagnostics/divergence-<unix time>.json`.
 After 1,024 matching ticks the replay is accepted. Later
 divergence isn't caught by the watcher. The UI's drift banner compares X/Z
 positions as a separate diagnostic.

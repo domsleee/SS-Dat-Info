@@ -437,7 +437,6 @@ mod tests {
                 speed: 256.0,
                 continue_from_frame: 400,
                 gate_align_rec: 299,
-                max_retries: 1,
                 input_model: tas_shared::TAS_INPUT_MODEL_INJECTED,
                 trajectory_ticks: u32::MAX,
             });

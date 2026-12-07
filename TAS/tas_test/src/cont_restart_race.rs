@@ -40,7 +40,6 @@ fn serialised_stop_then_restart(client: &mut TasSharedMemoryClient) -> bool {
         speed: 1.0,
         continue_from_frame: SPLICE_FRAME,
         gate_align_rec: 0,
-        max_retries: 0,
         input_model: client.state().input_model,
         trajectory_ticks: u32::MAX,
     });
@@ -71,7 +70,6 @@ pub fn run_input_protection() -> bool {
         speed: original_speed,
         continue_from_frame: 4705,
         gate_align_rec: 299,
-        max_retries: 30,
         input_model: client.state().input_model,
         trajectory_ticks: u32::MAX,
     };

@@ -21,8 +21,6 @@ pub(crate) fn normalize_playback_speed(speed: f32) -> f32 {
     DEFAULT_PLAYBACK_SPEED
 }
 
-const ALIGN_MAX_RETRIES: u32 = tas_shared::align::ALIGN_MAX_RETRIES;
-
 const CYCLE_BUDGET: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Copy)]
@@ -131,7 +129,7 @@ pub(crate) struct TransportRuntime {
     pub(crate) state: TransportState,
     pub(crate) playback_speed: f32,
     pub(crate) resume_speed: Option<f32>,
-    pub(crate) last_outcome: Option<(u32, CompletedVia)>,
+    pub(crate) last_outcome: Option<CompletedVia>,
 }
 
 impl TransportRuntime {
@@ -281,11 +279,6 @@ impl TransportRuntime {
             speed: self.playback_speed,
             continue_from_frame: request.continue_from_frame,
             gate_align_rec: request.gate,
-            max_retries: if request.gate > 0 {
-                ALIGN_MAX_RETRIES
-            } else {
-                0
-            },
             input_model: request.input_model,
             trajectory_ticks: request.trajectory_ticks,
         };
@@ -370,28 +363,8 @@ impl TransportRuntime {
                     }
                     host.wait(Duration::from_millis(1));
                 }
-                StepOutcome::Reroll { attempt, observed } => {
-                    let mismatch = observed
-                        .map(|frame| frame.to_string())
-                        .unwrap_or_else(|| "?".to_string());
-                    log.push(format!(
-                        "{} watcher reroll {}/{} (first mismatch at gate+{})",
-                        label, attempt, ALIGN_MAX_RETRIES, mismatch
-                    ));
-                }
-                StepOutcome::Done {
-                    retries_used,
-                    completed_via,
-                } => {
-                    if retries_used > 0 {
-                        log.push(format!(
-                            "{} watcher accepted after {} restart retr{}",
-                            label,
-                            retries_used,
-                            if retries_used == 1 { "y" } else { "ies" }
-                        ));
-                    }
-                    self.last_outcome = Some((retries_used + 1, completed_via));
+                StepOutcome::Done { completed_via } => {
+                    self.last_outcome = Some(completed_via);
                     self.state = TransportState::Idle;
                     set_suppress_input(shared, false);
                     return Some(CycleEvent::Done);
@@ -546,7 +519,6 @@ mod tests {
             speed: 256.0,
             continue_from_frame: 400,
             gate_align_rec: 299,
-            max_retries: 0,
             input_model: tas_shared::TAS_INPUT_MODEL_HELD,
             trajectory_ticks: u32::MAX,
         };

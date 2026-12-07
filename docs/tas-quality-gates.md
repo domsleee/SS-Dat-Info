@@ -76,7 +76,7 @@ safety release, so a hold lasts as long as the pattern says.
 | `live-soak` | yes | `Live suite report: .../summary.json`, every stage `passed` | Same functional contracts with extended repetition counts. `just test_live_soak`. |
 | `live [--recording PATH] [--splice N] [--iterations N]` | yes | `Live suite report: .../summary.json`, every stage `passed` | Runs `cont-ui-left-spam`, then `acceptance`, then `regression` as child processes; a failing stage stops the rest. `just test_live [splice] [iterations]`. |
 | `ui-f12-from-zero` | no | `*** UI F12 FROM ZERO PASSED: ...` | Launches an isolated `tas_ui` with From at 0 and presses the real F12: the UI must record a fresh take (DLL in REC, a new take growing). |
-| `cont-ui-left-spam [--recording PATH] [--splice N] [--iterations N]` | yes | `CONT UI LEFT-SPAM PASSED` | Launches an isolated `tas_ui.exe`, loads the captured 4500 recording, sends F12 and physical LEFT taps, checks first-attempt resume and zero splice mismatch on each of N splices, stops with F11. Each tap is sampled 40 ms after its write; a miss is watched (no resend) for up to 250 ms and reported as a WARNING with the trial's timeline (writes, samples, game focus, TAS state), or fails with that timeline if it never arrives. `just test_cont_ui_left_spam`. |
+| `cont-ui-left-spam [--recording PATH] [--splice N] [--iterations N]` | yes | `CONT UI LEFT-SPAM PASSED` | Launches an isolated `tas_ui.exe`, loads the captured 4500 recording, sends F12 and physical LEFT taps, checks the resume and zero splice mismatch on each of N splices, stops with F11. Each tap is sampled 40 ms after its write; a miss is watched (no resend) for up to 250 ms and reported as a WARNING with the trial's timeline (writes, samples, game focus, TAS state), or fails with that timeline if it never arrives. `just test_cont_ui_left_spam`. |
 | `acceptance [N]` | yes | `*** ACCEPTANCE TEST PASSED ***` per run, `=== Acceptance: N/N runs passed ===` | Three phases: unsteered baseline REC, Pico-steered REC that must differ from it, PLAY that must match the steered REC. `just test_acceptance`. |
 | `regression` | yes | `=== Regression Summary: 7/7 passed ===` | Seven distinct input contracts: captured edges must match the intended schedule, then REC/PLAY must have zero drift; writes the certificate. `just test_regression`. |
 
@@ -152,8 +152,8 @@ These run on whatever track is loaded; the track guard below is skipped.
 
 Every mode outside the diagnostics table asserts that the game is on Forest
 Easy before it runs and exits `1` with an explanation otherwise. On the wrong
-track the spawn is on a different map, so a replay can never match and burns
-its whole retry budget, while a fresh REC records another course. The check waits up to 12 s
+track the spawn is on a different map, so a replay can never match and aborts,
+while a fresh REC records another course. The check waits up to 12 s
 for the DLL to publish a level. Level detection is driven by
 `caves/lifecycle_cave.hpp` (Launch/Stop/Pump hooks), reading the engine's setup
 object on race entry and clearing on exit. A level is known as soon as a track
@@ -221,8 +221,8 @@ just test_cont_ui_left_spam            # or: just test_cont_ui_left_spam 2200 5
 The mode builds `tas_ui` beside `tas_test`, closes competing UI instances,
 launches its own isolated `tas_ui`, loads the captured 4500 recording (or `--recording PATH`)
 with From set to the splice, sends F12 through the UI, verifies physical LEFT
-down/up transitions, checks first-attempt resume and an explicit zero splice
-mismatch, then stops via F11. Retries, missing verdicts, focus loss, process
+down/up transitions, checks the resume and an explicit zero splice
+mismatch, then stops via F11. Aborts, missing verdicts, focus loss, process
 exit and nonzero splice differences fail the test; `CONT prefix difference`
 diagnostics alone do not. The child UI is closed on
 success or failure and its logs and data stay under `TAS_TEST_OUTPUT`.
@@ -277,14 +277,14 @@ three successful finite measurements, not a median of surviving trials.
   in a race; `tas_test shm` shows the hook flags and the frame counter.
 - **Wrong track or no level:** the guard names the track it saw. Navigate with
   `tas_test menu` and `tas_test menu activate <id>`, or set `TAS_TEST_LEVEL`.
-- **CONT retries exhausted:** check the track, the loaded recording and the
+- **CONT aborted:** check the track, the loaded recording and the
   restart state.
 - **Drift:** keep the failing recording and logs, and compare the rider and
   physics-mode stamps (renderer precision, character, stance) with the live
   game before retrying. A clean retry leaves the failure unexplained.
 - **Replay diverges:** a busy machine (a compile, or a git commit whose hook
   runs tests) or mismatched renderer/rider stamps can make aligned replays
-  diverge and abort (`ALIGN_MAX_RETRIES = 0`); reproduce on an idle machine and
+  diverge and abort; reproduce on an idle machine and
   check `diagnostics/divergence-*.json` before calling it a regression.
 - **Pico problems:** `TAS\pico\deploy.ps1 -Check` confirms the board runs the
   committed firmware; the harness releases all keys on the port before every

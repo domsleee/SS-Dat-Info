@@ -58,7 +58,6 @@ fn original_recording_file() -> Vec<u8> {
 
 fn verdict(log: &str, splice: u32) -> Result<bool, String> {
     if [
-        "CONT watcher reroll",
         "CONT aborted",
         "CONT gave up",
         "Game process not found",
@@ -67,10 +66,10 @@ fn verdict(log: &str, splice: u32) -> Result<bool, String> {
     .iter()
     .any(|text| log.contains(text))
     {
-        return Err("Retry, drift or runtime failure in UI log".into());
+        return Err("Abort, drift or runtime failure in UI log".into());
     }
     let resumes = log
-        .matches(&format!("CONT resumed at frame {splice} after 1 attempt "))
+        .matches(&format!("CONT resumed at frame {splice} "))
         .count();
     if resumes > 1 {
         return Err("More than one CONT was triggered".into());
@@ -492,7 +491,9 @@ mod live {
                     break;
                 }
                 if start.elapsed() > Duration::from_secs(30) {
-                    return Err(format!("Trial {trial}: missing first-attempt resume or explicit splice verdict\n{text}"));
+                    return Err(format!(
+                        "Trial {trial}: missing resume or explicit splice verdict\n{text}"
+                    ));
                 }
                 thread::sleep(Duration::from_millis(50));
             }
@@ -505,7 +506,7 @@ mod live {
                 }
                 thread::sleep(Duration::from_millis(20));
             }
-            println!("PASS trial {trial}: physical LEFT taps, first attempt, explicit zero splice mismatch");
+            println!("PASS trial {trial}: physical LEFT taps, explicit zero splice mismatch");
         }
         println!("CONT UI LEFT-SPAM PASSED");
         Ok(())
@@ -527,13 +528,14 @@ mod tests {
     }
     #[test]
     fn resume_alone_cannot_pass_and_transients_are_diagnostic() {
-        let resume = "Global F12 (in-game): CONT\nCONT resumed at frame 4500 after 1 attempt — trajectory matched\n";
+        let resume =
+            "Global F12 (in-game): CONT\nCONT resumed at frame 4500 — trajectory matched\n";
         assert!(!verdict(resume, 4500).unwrap());
         assert!(verdict(&format!("{resume}CONT prefix difference first at tick 1831\nCONT splice 4500: X=0.000000000 Z=0.000000000\n"), 4500).unwrap());
         for bad in [
             "CONT splice 4500: X=0.5 Z=0",
             "CONT splice 4500: X=NaN Z=0",
-            "CONT watcher reroll",
+            "CONT aborted: replay diverged",
             "DRIFT",
         ] {
             assert!(verdict(&format!("{resume}{bad}"), 4500).is_err());
