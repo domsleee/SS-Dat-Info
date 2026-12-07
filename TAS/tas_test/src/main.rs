@@ -233,7 +233,7 @@ const MODES: &[Mode] = &[
                 };
                 (at(&xy[0]), at(&xy[1]))
             });
-            video_rate::run(secs, region)
+            video_rate::run(secs, region).is_some()
         },
     },
     Mode {

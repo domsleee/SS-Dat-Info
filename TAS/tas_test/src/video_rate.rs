@@ -150,7 +150,12 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
-pub fn run(secs: Option<u64>, region: Option<(i32, i32)>) -> bool {
+pub struct VideoRate {
+    pub change_hz: f64,
+    pub sample_hz: f64,
+}
+
+pub fn run(secs: Option<u64>, region: Option<(i32, i32)>) -> Option<VideoRate> {
     let observe = Duration::from_secs(secs.unwrap_or(6).max(1));
 
     let Some(r) = focus_game_and_rect() else {
@@ -159,7 +164,7 @@ pub fn run(secs: Option<u64>, region: Option<(i32, i32)>) -> bool {
              Looked for the exact title {:?}. Is the game running?",
             String::from_utf8_lossy(&win32::GAME_TITLE[..win32::GAME_TITLE.len() - 1])
         );
-        return false;
+        return None;
     };
     let mut grabber = Grabber::new();
     let (cx, cy) = match region {
@@ -263,7 +268,10 @@ pub fn run(secs: Option<u64>, region: Option<(i32, i32)>) -> bool {
             "\nFAIL: the patch never changed. Either the game is showing a static\n  \
              screen with no video, or the window moved. Nothing to measure."
         );
-        return false;
+        return None;
     }
-    true
+    Some(VideoRate {
+        change_hz,
+        sample_hz,
+    })
 }
