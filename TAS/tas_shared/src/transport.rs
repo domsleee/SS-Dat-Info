@@ -205,7 +205,6 @@ impl TransportController {
                 port.set_gate_align_rec(self.cfg.gate_align_rec);
                 port.set_input_model(self.cfg.input_model);
                 self.arm_generation_at_arm = port.arm_generation();
-                self.verified_frames = 0;
                 port.send_command(self.cfg.arm.command());
                 self.phase = if self.cfg.gate_align_rec > 0 {
                     Phase::Watch
@@ -251,6 +250,9 @@ impl TransportController {
                     };
                 }
                 let is_cont = self.cfg.arm == Arm::Continue;
+                if is_cont && replay_ended {
+                    return self.abort_replay(port, "CONT replay ended before its splice");
+                }
                 let judge_end = if is_cont {
                     self.cfg.continue_from_frame.min(self.cfg.trajectory_ticks)
                 } else {
@@ -576,7 +578,7 @@ mod tests {
         let mut c = TransportController::new(config);
         drive_to_judge(&mut c, &mut p);
 
-        assert_aborts_with_stop(&mut c, &mut p, "diverged");
+        assert_aborts_with_stop(&mut c, &mut p, "diverged at gate+0");
         let sent = p.commands.len();
         p.mode = TasMode::Off as u32;
         assert!(matches!(c.step(&mut p), StepOutcome::Aborted { .. }));
@@ -610,7 +612,21 @@ mod tests {
             other => panic!("expected Aborted, got {other:?}"),
         }
         assert_eq!(p.commands.last(), Some(&TasCommand::Stop));
+        assert_eq!(p.owner_requests.last(), Some(&TAS_OWNER_RELEASE));
         assert!(c.is_terminal());
+    }
+
+    #[test]
+    fn a_cont_whose_replay_ended_without_splicing_is_not_reported_as_resumed() {
+        for splice in [250, 300] {
+            let mut p = aligned_port(101);
+            let mut c = aligned_cont(splice);
+            drive_to_judge(&mut c, &mut p);
+            p.playback_pos = 400;
+            p.mode = TasMode::Off as u32;
+            assert_aborts_with_stop(&mut c, &mut p, "ended before its splice");
+            assert!(!p.splice_approved, "splice {splice}");
+        }
     }
 
     fn drive_to_judge(c: &mut TransportController, p: &mut FakePort) {
