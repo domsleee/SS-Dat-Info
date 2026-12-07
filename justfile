@@ -119,6 +119,7 @@ check_all: test_all
 
 test_tools:
     python TAS/tools/check_no_comments.py
+    python TAS/tools/check_no_comments.py --git-added-since origin/main
     python -m unittest discover -s TAS/tools -p test_tools.py -v
     python -m unittest discover -s TAS/pico -p test_firmware.py -v
     pwsh -NoProfile -File TAS/pico/test_device.ps1

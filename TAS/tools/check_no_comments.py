@@ -42,6 +42,7 @@ XML_EXTS = {
     ".xaml",
     ".csproj",
 }
+CSS_EXTS = {".css"}
 JUST_EXTS = {".just"}
 JUST_NAMES = {"justfile", ".justfile"}
 
@@ -722,7 +723,7 @@ def scan_file(path):
     name = path.name
     lower_name = name.lower()
     if (
-        suffix not in (RUST_EXTS | CPP_EXTS | JS_EXTS | PY_EXTS | PS_EXTS | HASH_CFG_EXTS | VUE_EXTS | XML_EXTS | JUST_EXTS)
+        suffix not in (RUST_EXTS | CPP_EXTS | JS_EXTS | PY_EXTS | PS_EXTS | HASH_CFG_EXTS | VUE_EXTS | XML_EXTS | CSS_EXTS | JUST_EXTS)
         and name not in HASH_LINE_NAMES
         and lower_name not in JUST_NAMES
     ):
@@ -744,6 +745,8 @@ def scan_file(path):
         return scan_vue(text)
     if suffix in XML_EXTS:
         return scan_xml(text)
+    if suffix in CSS_EXTS:
+        return scan_css(text)
     if suffix in JUST_EXTS or lower_name in JUST_NAMES:
         return scan_justfile(text)
     if name in HASH_LINE_NAMES:

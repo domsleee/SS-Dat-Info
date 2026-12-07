@@ -6,7 +6,6 @@ import tempfile
 import unittest
 
 from check_no_comments import (
-    check_tas,
     scan_cpp,
     scan_file,
     scan_hash_config,
@@ -130,7 +129,7 @@ class NoCommentsTests(unittest.TestCase):
         hits = scan_vue(src)
         self.assertEqual([line for line, _ in hits], [4, 9, 13, 14])
 
-    def test_scan_file_dispatches_vue_justfile_and_xml(self):
+    def test_scan_file_dispatches_vue_justfile_xml_and_css(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cases = {
@@ -139,15 +138,13 @@ class NoCommentsTests(unittest.TestCase):
                 "App.vue": "<template><!-- bad --></template>\n",
                 "page.html": "<div><!-- bad --></div>\n",
                 "TAS_Helper.vcxproj": "<Project><!-- bad --></Project>\n",
+                "style.css": "a { background: url(https://example.com/a.png); } /* bad */\n",
             }
             for filename, content in cases.items():
                 path = root / filename
                 path.write_text(content, encoding="utf-8")
                 with self.subTest(filename=filename):
                     self.assertEqual(len(scan_file(path)), 1)
-
-    def test_tas_tree_has_no_disallowed_comments(self):
-        self.assertEqual(check_tas(), [])
 
 
 if __name__ == "__main__":

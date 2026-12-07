@@ -133,13 +133,10 @@ jobs:
           workspaces: TAS -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: extractions/setup-just@v4
+      - name: Fetch origin/main for the added-lines comment gate
+        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - name: Run the local TAS quality gate
         run: just check_all
-      - name: Check added lines since origin/main for disallowed comments
-        shell: pwsh
-        run: |
-          git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
-          python TAS/tools/check_no_comments.py --git-added-since origin/main
       - name: Build TAS native DLL
         shell: pwsh
         run: |
