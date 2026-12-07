@@ -60,7 +60,10 @@ every `tas_test` mode, the environment variables, artifacts and
 troubleshooting are in [TAS quality gates](../docs/tas-quality-gates.md).
 
 `TAS/Cargo.lock` is committed on purpose: the binaries ship, so every build
-resolves the same dependency versions.
+resolves the same dependency versions. `rust-toolchain.toml` at the repository
+root pins the compiler, Clippy and rustfmt for the same reason, so a local
+`just check_all` and CI lint with one toolchain; rustup installs it on first
+use. Raise the version there to upgrade.
 
 ## Recordings
 
