@@ -1,0 +1,82 @@
+use std::collections::HashMap;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::command_edges::FIXTURE;
+use crate::gamemem::GameMemory;
+use crate::harness;
+
+const RUNS: usize = 15;
+const RELEASE_TICK: i64 = 302;
+
+pub fn run() -> bool {
+    println!("=== COUNTDOWN-ANCHOR: does the countdown fix the gate? ===\n");
+    harness::run_case("COUNTDOWN-ANCHOR", measure)
+}
+
+fn measure(client: &mut tas_shared::TasSharedMemoryClient) -> Result<String, String> {
+    harness::stop(client);
+    let memory = GameMemory::attach().ok_or("cannot read the game's memory")?;
+    let mut arm_offsets = Vec::new();
+    let mut gate_gaps = Vec::new();
+    let (_, log_cursor) = client.state().read_log_entries(0);
+    let mut captures_ok = true;
+    for run in 1..=RUNS {
+        harness::load_fixture(client, FIXTURE)?;
+        client.state_mut().playback_speed = 1.0;
+        let (_rec_gate, live_gate) = harness::restart_play_aligned_unwatched(client)?;
+        let mut offsets: HashMap<i64, u32> = HashMap::new();
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < deadline {
+            let player = client.state().player_ptr;
+            let pos = client.playback_pos_volatile() as i64;
+            if let Ok(ticks) = memory.countdown_ticks(player) {
+                if client.playback_pos_volatile() as i64 == pos {
+                    *offsets.entry(ticks as i64 - pos).or_default() += 1;
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let offset = offsets
+            .iter()
+            .max_by_key(|(_, n)| **n)
+            .map(|(o, _)| *o)
+            .ok_or("no countdown samples")?;
+        let release_pos = RELEASE_TICK - offset;
+        let gap = live_gate as i64 - release_pos;
+        println!(
+            "  run {run:2}: arm offset {offset} ticks after reset, live gate {live_gate}, release at pos {release_pos}, gate - release = {gap}   (samples {offsets:?})"
+        );
+        arm_offsets.push(offset);
+        gate_gaps.push(gap);
+        captures_ok &= client.state().capture_ok == 1;
+        harness::stop(client);
+    }
+    let distinct = |v: &[i64]| {
+        let mut d = v.to_vec();
+        d.sort();
+        d.dedup();
+        d
+    };
+    let offsets = distinct(&arm_offsets);
+    let gaps = distinct(&gate_gaps);
+    println!("\n  arm offsets seen: {offsets:?}");
+    println!("  gate - release seen: {gaps:?}");
+    let (entries, _) = client.state().read_log_entries(log_cursor);
+    let mismatches = entries
+        .iter()
+        .filter(|(_, _, text)| text.contains("differs from the countdown"))
+        .count();
+    println!("  DLL prediction mismatches: {mismatches}, capture_ok throughout: {captures_ok}");
+    if mismatches > 0 || !captures_ok {
+        return Err("the DLL's predicted gate missed the observed gate".into());
+    }
+    if gaps.len() == 1 {
+        Ok(format!(
+            "the gate is always {} tick(s) after release across {RUNS} restarts",
+            gaps[0]
+        ))
+    } else {
+        Err("the gate moved relative to the countdown".into())
+    }
+}
