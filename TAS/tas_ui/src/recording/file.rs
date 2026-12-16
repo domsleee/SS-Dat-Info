@@ -6,6 +6,7 @@ use tas_shared::{TasSharedState, TAS_MAX_TICKS};
 pub struct RecordingMetadata {
     pub version: u32,
     pub recorded_count: u32,
+    #[serde(default)]
     pub timestamp: String,
     pub notes: String,
     #[serde(default)]
@@ -502,6 +503,26 @@ mod tests {
         let meta_len = tas_codec::header_meta_len(&data).unwrap();
         let header = std::str::from_utf8(&data[4..4 + meta_len]).unwrap();
         assert!(!header.contains("segments"), "{header}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_header_without_a_timestamp_loads_and_gains_one_on_save() {
+        let header = r#"{"version":56,"recorded_count":2,"notes":""}"#;
+        let bytes =
+            tas_codec::encode(header.as_bytes(), &[0x04, 0x05], &[[1.0, 2.0, 3.0]; 2]).unwrap();
+        let path = unique_temp_path("no_timestamp", "tasrec");
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(RecordingFile::read_metadata(&path).unwrap().timestamp, "");
+        let mut state = tas_shared::zeroed_boxed();
+        let meta = RecordingFile::load(&mut state, &path).unwrap();
+        assert_eq!(meta.recorded_count, 2);
+        assert_eq!(state.input_log[..2], [0x04, 0x05]);
+        assert_eq!(state.rec_coords[..2], [[1.0, 2.0, 3.0]; 2]);
+
+        RecordingFile::save(&state, &path, None).unwrap();
+        let saved = RecordingFile::read_metadata(&path).unwrap();
+        assert!(!saved.timestamp.is_empty());
         let _ = std::fs::remove_file(&path);
     }
 
